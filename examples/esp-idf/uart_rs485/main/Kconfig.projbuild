@@ -1,0 +1,10 @@
+menu "Echo RS485 Example Configuration"
+
+    config ECHO_TASK_STACK_SIZE
+        int "UART echo RS485 example task stack size"
+        range 1024 16384
+        default 3072
+        help
+            Defines stack size for UART echo RS485 example. Insufficient stack size can cause crash.
+
+endmenu
