@@ -38,6 +38,9 @@ public:
     void clearChatMessages();
     void setEmotion(const char *emotion);
     void setActivation(const char *code, const char *message, bool visible);
+    void setPreviewImage(uint8_t *rgb565, size_t len, uint16_t w, uint16_t h);
+    void clearPreviewImage();
+    void tickPreviewTimeout();
 
     lv_obj_t *root() const
     {
@@ -46,7 +49,6 @@ public:
 
 private:
     bool loadTextFont();
-    void applyRoundLayout(int subtitle_height);
     void destroyView();
     void releaseTextFont();
     static const char *emojiForEmotion(const char *emotion);
@@ -66,6 +68,10 @@ private:
     lv_obj_t *_activation_message_label = nullptr;
     lv_obj_t *_subtitle_bar = nullptr;
     lv_obj_t *_subtitle_label = nullptr;
+    lv_obj_t *_preview_image = nullptr;
+    lv_image_dsc_t _preview_dsc = {};
+    uint8_t *_preview_buf = nullptr;
+    int64_t _preview_expire_us = 0;
 
     uint8_t *_font_data = nullptr;
     lv_font_t *_cbin_font = nullptr;

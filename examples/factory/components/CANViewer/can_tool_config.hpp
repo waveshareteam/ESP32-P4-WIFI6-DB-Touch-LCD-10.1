@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include "board_peripherals.h"
 #include "driver/gpio.h"
 
 namespace esp_brookesia::apps {
@@ -16,14 +17,27 @@ enum class CanFrameFilter : int32_t {
     Extended,
 };
 
-// Fixed CAN transceiver routing on the ESP32-P4-WIFI6-DB-Touch-LCD-10.1 board.
-constexpr gpio_num_t CAN_TOOL_TX_GPIO = GPIO_NUM_22;
-constexpr gpio_num_t CAN_TOOL_RX_GPIO = GPIO_NUM_21;
+struct CanToolPins {
+    gpio_num_t tx;
+    gpio_num_t rx;
+};
 
-constexpr bool can_tool_pins_ready()
+// CAN transceiver routing comes from the board layer at runtime.
+inline CanToolPins can_tool_get_pins()
 {
-    return CAN_TOOL_TX_GPIO != GPIO_NUM_NC &&
-           CAN_TOOL_RX_GPIO != GPIO_NUM_NC;
+    gpio_num_t tx = GPIO_NUM_NC;
+    gpio_num_t rx = GPIO_NUM_NC;
+    if (board_twai_get_pins(&tx, &rx) != ESP_OK) {
+        return {GPIO_NUM_NC, GPIO_NUM_NC};
+    }
+    return {tx, rx};
+}
+
+inline bool can_tool_pins_ready()
+{
+    const CanToolPins pins = can_tool_get_pins();
+    return pins.tx != GPIO_NUM_NC &&
+           pins.rx != GPIO_NUM_NC;
 }
 
 struct CanToolConfig {

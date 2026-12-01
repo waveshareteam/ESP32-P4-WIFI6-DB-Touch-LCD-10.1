@@ -92,7 +92,7 @@ bool board_wifi_service_is_ready(void);
 
 /** @brief ESP-Hosted Wi-Fi co-processor identity */
 typedef struct {
-    const char *chip;    /*!< Co-processor target from the esp_hosted configuration, such as "esp32c6" */
+    const char *chip;    /*!< Co-processor target from the esp_hosted configuration, such as "esp32c5" */
     bool        valid;   /*!< The firmware version below was read from the co-processor */
     uint32_t    major;   /*!< Co-processor ESP-Hosted firmware version */
     uint32_t    minor;
@@ -189,6 +189,16 @@ void board_wifi_service_get_link(board_wifi_link_t *link);
  * @brief Check whether the station currently has an IPv4 address
  */
 bool board_wifi_service_is_connected(void);
+
+/**
+ * @brief Disconnect the Wi-Fi station from the current AP.
+ */
+esp_err_t board_wifi_disconnect(void);
+
+/**
+ * @brief Enable or disable Wi-Fi low-latency mode (disables modem power save when true).
+ */
+esp_err_t board_wifi_set_low_latency(bool enable);
 
 #ifdef __cplusplus
 }

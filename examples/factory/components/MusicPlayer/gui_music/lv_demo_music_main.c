@@ -1003,7 +1003,10 @@ static void spectrum_draw_event_cb(lv_event_t * e)
     else if(code == LV_EVENT_DELETE) {
         lv_anim_delete(NULL, start_anim_cb);
         lv_anim_delete(NULL, spectrum_anim_cb);
-        if(start_anim && stop_start_anim_timer) lv_timer_delete(stop_start_anim_timer);
+        if(start_anim && stop_start_anim_timer) {
+            lv_timer_delete(stop_start_anim_timer);
+            stop_start_anim_timer = NULL;
+        }
     }
 }
 

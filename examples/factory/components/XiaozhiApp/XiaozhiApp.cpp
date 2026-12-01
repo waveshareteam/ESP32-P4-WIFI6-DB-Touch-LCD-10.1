@@ -25,7 +25,6 @@
 #include "esp_netif.h"
 #include "esp_netif_ip_addr.h"
 #include "esp_timer.h"
-#include "esp_wifi.h"
 #include "esp_xiaozhi_info.h"
 #include "freertos/idf_additions.h"
 #include "sdkconfig.h"
@@ -67,14 +66,6 @@ constexpr size_t PCM_QUEUE_LENGTH = 40;
 // TtsStart event switches playback on. 40 x 60 ms frames hold 2.4 s, kept in PSRAM.
 constexpr size_t PLAYBACK_QUEUE_LENGTH = 40;
 constexpr size_t DEVICE_INPUT_CHANNELS = CODEC_VOICE_INPUT_CHANNELS;
-// Select the board's single microphone from each I2S capture frame.
-constexpr size_t AFE_INPUT_SLOTS[] = {BOARD_MIC1_CHANNEL_INDEX};
-static_assert(
-    sizeof(AFE_INPUT_SLOTS) / sizeof(AFE_INPUT_SLOTS[0]) == XiaozhiAudioProcessor::INPUT_CHANNELS,
-    "AFE input slot count does not match processor input"
-);
-static_assert(BOARD_MIC1_CHANNEL_INDEX < DEVICE_INPUT_CHANNELS,
-              "Microphone slot is outside the capture frame");
 constexpr size_t INPUT_READ_FRAMES = DEVICE_AUDIO_SAMPLE_RATE / 100;
 constexpr size_t MAX_SERVER_SAMPLE_RATE = 48000;
 constexpr size_t MAX_SERVER_FRAME_DURATION_MS = 120;
@@ -114,7 +105,7 @@ uint32_t activationRetryDelay(int timeout_ms)
     return delay > ACTIVATION_RETRY_MAX_MS ? ACTIVATION_RETRY_MAX_MS : delay;
 }
 
-// The default WIFI_PS_MIN_MODEM lets the C6 radio sleep between DTIM beacons, so TTS
+// The default WIFI_PS_MIN_MODEM lets the ESP32-C5 radio sleep between DTIM beacons, so TTS
 // packets reach the host in bursts after 100-300 ms stalls and the 60 ms I2S buffer runs
 // dry. Keep the radio awake while a Xiaozhi transport is connected.
 void setWifiLowLatency(bool enable)
@@ -123,7 +114,7 @@ void setWifiLowLatency(bool enable)
     if (low_latency == enable) {
         return;
     }
-    const esp_err_t ret = esp_wifi_set_ps(enable ? WIFI_PS_NONE : WIFI_PS_MIN_MODEM);
+    const esp_err_t ret = board_wifi_set_low_latency(enable);
     if (ret != ESP_OK) {
         ESP_UTILS_LOGW("Set Wi-Fi power save failed: %s", esp_err_to_name(ret));
         return;
@@ -340,7 +331,7 @@ bool XiaozhiApp::close()
     // Ask the control task, which owns the protocol, to drop the session too.
     event.value = 1;
     if (!postControlEvent(event, true)) {
-        return false;
+        ESP_UTILS_LOGW("Timed out waiting for Xiaozhi control task on close");
     }
     destroyUi();
     return true;
@@ -452,6 +443,9 @@ bool XiaozhiApp::init()
         setError(ESP_ERR_NO_MEM, "Create Xiaozhi control task");
         return false;
     }
+    if (board_button_init() == ESP_OK) {
+        (void)board_button_register_boot_click_cb(bootButtonClickCallback, this);
+    }
     updateNetworkState();
     return true;
 }
@@ -551,7 +545,16 @@ bool XiaozhiApp::deinit()
     // semaphore and queues are deleted.
     vTaskDelay(1);
 
+    (void)board_button_register_boot_click_cb(nullptr, nullptr);
     destroyUi();
+    if (_pending_preview_buf) {
+        heap_caps_free(_pending_preview_buf);
+        _pending_preview_buf = nullptr;
+        _pending_preview_len = 0;
+        _pending_preview_w = 0;
+        _pending_preview_h = 0;
+        _preview_pending = false;
+    }
     delete _ui;
     _ui = nullptr;
     delete _activation_prompt;
@@ -691,6 +694,10 @@ void XiaozhiApp::refreshUi()
     char role[sizeof(_chat_role)] = {};
     char text[sizeof(_chat_text)] = {};
     char emotion[sizeof(_emotion)] = {};
+    uint8_t *preview_buf = nullptr;
+    size_t preview_len = 0;
+    uint16_t preview_w = 0;
+    uint16_t preview_h = 0;
     if (!_state_mutex ||
             xSemaphoreTake(_state_mutex, pdMS_TO_TICKS(20)) != pdTRUE) {
         return;
@@ -700,6 +707,17 @@ void XiaozhiApp::refreshUi()
     memcpy(role, _chat_role, sizeof(role));
     memcpy(text, _chat_text, sizeof(text));
     memcpy(emotion, _emotion, sizeof(emotion));
+    if (_preview_pending) {
+        preview_buf = _pending_preview_buf;
+        preview_len = _pending_preview_len;
+        preview_w = _pending_preview_w;
+        preview_h = _pending_preview_h;
+        _pending_preview_buf = nullptr;
+        _pending_preview_len = 0;
+        _pending_preview_w = 0;
+        _pending_preview_h = 0;
+        _preview_pending = false;
+    }
     xSemaphoreGive(_state_mutex);
 
     State state = _state.load();
@@ -714,6 +732,11 @@ void XiaozhiApp::refreshUi()
         ),
         state == State::ActivationRequired
     );
+    if (preview_buf) {
+        _ui->setPreviewImage(preview_buf, preview_len, preview_w, preview_h);
+    } else {
+        _ui->tickPreviewTimeout();
+    }
 }
 
 void XiaozhiApp::setState(State state)
@@ -1061,6 +1084,41 @@ void XiaozhiApp::handleControlEvent(const ControlEvent &event)
         }
         // Taps during a turn are ignored; only the wake word interrupts.
         break;
+    case ControlEventType::BootButtonPressed:
+    {
+        if (!_visible.load()) {
+            break;
+        }
+        const State state = _state.load();
+        XiaozhiClient *protocol = _protocol.load();
+        if (state == State::ActivationRequired) {
+            announceActivation(true);
+        } else if (state == State::Ready) {
+            startListening(ListenMode::AutoStop);
+        } else if (state == State::Listening) {
+            stopUplink(true);
+        } else if (state == State::Speaking &&
+                   _channel_state.load() == ChannelState::Open &&
+                   protocol) {
+            esp_err_t abort_ret = ESP_ERR_INVALID_STATE;
+            if (_audio_tx_mutex &&
+                    xSemaphoreTake(_audio_tx_mutex, portMAX_DELAY) == pdTRUE) {
+                abort_ret = protocol->sendAbortSpeaking(
+                    XiaozhiClient::AbortReason::WakeWordDetected
+                );
+                xSemaphoreGive(_audio_tx_mutex);
+            }
+            if (abort_ret == ESP_OK) {
+                startListening(ListenMode::AutoStop);
+            } else {
+                ESP_UTILS_LOGW(
+                    "Failed to abort speaking on BOOT button: 0x%x",
+                    static_cast<unsigned int>(abort_ret)
+                );
+            }
+        }
+        break;
+    }
     case ControlEventType::AnnounceActivation:
         announceActivation(true);
         break;
@@ -1168,10 +1226,18 @@ void XiaozhiApp::handleControlEvent(const ControlEvent &event)
         break;
     case ControlEventType::ChannelClosed:
         if (_channel_state.load() == ChannelState::Closing) {
+            if (_restart_transport_after_playback.load()) {
+                break;
+            }
             resetChannelState();
             if (_network_ready.load() && _transport_connected && _visible.load()) {
                 setState(State::Ready);
                 enterReadyAudioMode();
+            } else if (!_network_ready.load()) {
+                setState(State::NetworkRequired);
+            } else if (!_transport_connected) {
+                setState(State::Connecting);
+                schedulePrepare(TRANSPORT_RECONNECT_FALLBACK_MS);
             }
         }
         break;
@@ -1704,7 +1770,13 @@ void XiaozhiApp::destroyChat()
 
 bool XiaozhiApp::ensureAudioReady()
 {
-    const bool input_resamplers_ready = _input_resamplers[0] != nullptr;
+    bool input_resamplers_ready = true;
+    for (size_t channel = 0; channel < AFE_INPUT_CHANNELS; ++channel) {
+        if (_input_resamplers[channel] == nullptr) {
+            input_resamplers_ready = false;
+            break;
+        }
+    }
     if (_audio_tasks_running.load() && _input_task_running.load() &&
             _encoder_task_running.load() && _playback_task_running.load() &&
             _audio_processor && _audio_processor->isReady() &&
@@ -1915,11 +1987,10 @@ bool XiaozhiApp::ensureAudioReady()
             "xiaozhi_playback",
             PLAYBACK_TASK_STACK_SIZE,
             this,
-            6,
+            12,
             &_playback_task,
-            0
-
-         ) != pdPASS) {
+            tskNO_AFFINITY
+        ) != pdPASS) {
         _playback_task_running.store(false);
         setError(ESP_ERR_NO_MEM, "Create Xiaozhi playback task");
         shutdownAudio();
@@ -2689,6 +2760,24 @@ void XiaozhiApp::inputAudio()
         AFE_INPUT_CHANNELS == XiaozhiAudioProcessor::INPUT_CHANNELS,
         "Resampler channel count must match the AFE input format"
     );
+    board_mic_layout_t mic_layout = {};
+    if (board_audio_get_mic_layout(&mic_layout) != ESP_OK ||
+            mic_layout.mic_num != 2 ||
+            mic_layout.mic_channel_index[0] >= DEVICE_INPUT_CHANNELS ||
+            mic_layout.mic_channel_index[1] >= DEVICE_INPUT_CHANNELS ||
+            mic_layout.echo_ref_channel_index < 0 ||
+            static_cast<size_t>(mic_layout.echo_ref_channel_index) >= DEVICE_INPUT_CHANNELS) {
+        ESP_UTILS_LOGE("Invalid TDM microphone or DAC reference layout");
+        _input_task_running.store(false);
+        vTaskDelete(nullptr);
+        return;
+    }
+    const size_t afe_input_slots[AFE_INPUT_CHANNELS] = {
+        mic_layout.mic_channel_index[0],
+        mic_layout.mic_channel_index[1],
+        static_cast<size_t>(mic_layout.echo_ref_channel_index),
+    };
+    const size_t mic_slot = afe_input_slots[0];
     const size_t input_bytes =
         INPUT_READ_FRAMES * DEVICE_INPUT_CHANNELS * sizeof(int16_t);
     auto *device_interleaved = static_cast<int16_t *>(malloc(input_bytes));
@@ -2707,7 +2796,13 @@ void XiaozhiApp::inputAudio()
     );
     uint32_t read_failures = 0;
     uint32_t resample_failures = 0;
-    const bool input_resamplers_ready = _input_resamplers[0] != nullptr;
+    bool input_resamplers_ready = true;
+    for (size_t channel = 0; channel < AFE_INPUT_CHANNELS; ++channel) {
+        if (_input_resamplers[channel] == nullptr) {
+            input_resamplers_ready = false;
+            break;
+        }
+    }
     if (!device_interleaved || !device_planar || !chat_planar || !afe_interleaved ||
             !input_resamplers_ready) {
         free(device_interleaved);
@@ -2751,10 +2846,10 @@ void XiaozhiApp::inputAudio()
                     device_interleaved + frame * DEVICE_INPUT_CHANNELS;
                 for (size_t channel = 0; channel < AFE_INPUT_CHANNELS; ++channel) {
                     device_planar[channel * INPUT_READ_FRAMES + frame] =
-                        slots[AFE_INPUT_SLOTS[channel]];
+                        slots[afe_input_slots[channel]];
                 }
-                // Level statistics track MIC1 only.
-                int32_t value = slots[BOARD_MIC1_CHANNEL_INDEX];
+                // Level statistics track the primary microphone slot.
+                int32_t value = slots[mic_slot];
                 uint32_t magnitude = static_cast<uint32_t>(
                     value < 0 ? -value : value
                 );
@@ -3288,6 +3383,45 @@ void XiaozhiApp::uiActionCallback(void *context)
     ControlEvent event = {};
     event.type = ControlEventType::ActionPressed;
     instance->postControlEvent(event);
+}
+
+void XiaozhiApp::bootButtonClickCallback(void *arg)
+{
+    auto *instance = static_cast<XiaozhiApp *>(arg);
+    if (!instance || instance->_shutdown.load()) {
+        return;
+    }
+    ControlEvent event = {};
+    event.type = ControlEventType::BootButtonPressed;
+    instance->postControlEvent(event);
+}
+
+void XiaozhiApp::showPreviewImage(uint8_t *rgb565, size_t len, uint16_t w, uint16_t h)
+{
+    if (!rgb565 || len == 0 || w == 0 || h == 0) {
+        if (rgb565) {
+            heap_caps_free(rgb565);
+        }
+        return;
+    }
+    XiaozhiApp *instance = _instance;
+    if (!instance || instance->_shutdown.load() || !instance->_state_mutex) {
+        heap_caps_free(rgb565);
+        return;
+    }
+    if (xSemaphoreTake(instance->_state_mutex, pdMS_TO_TICKS(50)) != pdTRUE) {
+        heap_caps_free(rgb565);
+        return;
+    }
+    if (instance->_pending_preview_buf) {
+        heap_caps_free(instance->_pending_preview_buf);
+    }
+    instance->_pending_preview_buf = rgb565;
+    instance->_pending_preview_len = len;
+    instance->_pending_preview_w = w;
+    instance->_pending_preview_h = h;
+    instance->_preview_pending = true;
+    xSemaphoreGive(instance->_state_mutex);
 }
 
 // The app is a singleton owned by itself; the registry must not delete it.

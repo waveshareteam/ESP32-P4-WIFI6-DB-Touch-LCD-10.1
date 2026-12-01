@@ -7,7 +7,6 @@
 #include <stdbool.h>
 #include "esp_check.h"
 #include "esp_board_manager_includes.h"
-#include "board_diag.h"
 #include "board_storage.h"
 
 static const char *TAG = "board_storage";
@@ -20,7 +19,7 @@ esp_err_t board_spiffs_mount(void)
     if (s_spiffs_mounted) {
         return ESP_OK;
     }
-    ESP_RETURN_ON_ERROR(board_diag_init_device(ESP_BOARD_DEVICE_NAME_FS_SPIFFS), TAG, "Mount SPIFFS failed");
+    ESP_RETURN_ON_ERROR(esp_board_manager_init_device_by_name(ESP_BOARD_DEVICE_NAME_FS_SPIFFS), TAG, "Mount SPIFFS failed");
     s_spiffs_mounted = true;
     return ESP_OK;
 }

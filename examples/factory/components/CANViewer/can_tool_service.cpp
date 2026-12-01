@@ -8,6 +8,7 @@
 #include <new>
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "board_peripherals.h"
 #include "esp_twai_onchip.h"
 #include "freertos/FreeRTOS.h"
 #include "hal/twai_types.h"
@@ -51,8 +52,6 @@ CanToolService::~CanToolService()
 }
 
 esp_err_t CanToolService::start(
-    gpio_num_t tx_gpio,
-    gpio_num_t rx_gpio,
     int bitrate,
     bool listen_only
 )
@@ -61,8 +60,7 @@ esp_err_t CanToolService::start(
     if (stop_result != ESP_OK) {
         return stop_result;
     }
-    if ((!listen_only && tx_gpio == GPIO_NUM_NC) ||
-        rx_gpio == GPIO_NUM_NC || bitrate <= 0) {
+    if (bitrate <= 0) {
         _last_error = ESP_ERR_INVALID_ARG;
         return ESP_ERR_INVALID_ARG;
     }
@@ -77,23 +75,10 @@ esp_err_t CanToolService::start(
     }
     auto *context = new (memory) Context();
 
-    twai_onchip_node_config_t node_config = {};
-    // A listen-only node must not drive the transceiver TX input. Keep only
-    // RX routed, matching the ESP-IDF listen-only reference implementation.
-    node_config.io_cfg.tx = listen_only ? GPIO_NUM_NC : tx_gpio;
-    node_config.io_cfg.rx = rx_gpio;
-    node_config.io_cfg.quanta_clk_out = GPIO_NUM_NC;
-    node_config.io_cfg.bus_off_indicator = GPIO_NUM_NC;
-    node_config.bit_timing.bitrate = static_cast<uint32_t>(bitrate);
-    node_config.timestamp_resolution_hz = 1000000;
-    // A bounded retry count prevents one missing ACK from retaining a TX slot
-    // forever while preserving normal arbitration retries.
-    node_config.fail_retry_cnt = 3;
-    node_config.tx_queue_depth = TX_SLOT_COUNT;
-    node_config.flags.enable_listen_only = listen_only;
-
+    // Pins, fail-retry and timestamp settings come from the board layer; a listen-only
+    // node keeps TX unrouted so it cannot drive the transceiver.
     twai_node_handle_t node = nullptr;
-    esp_err_t err = twai_new_node_onchip(&node_config, &node);
+    esp_err_t err = board_twai_new_node(static_cast<uint32_t>(bitrate), TX_SLOT_COUNT, listen_only, &node);
     if (err != ESP_OK) {
         freeContext(context);
         _last_error = err;
@@ -160,9 +145,12 @@ esp_err_t CanToolService::start(
     _stopping = false;
     _last_error = ESP_OK;
 
+    gpio_num_t tx_gpio = GPIO_NUM_NC;
+    gpio_num_t rx_gpio = GPIO_NUM_NC;
+    (void)board_twai_get_pins(&tx_gpio, &rx_gpio);
     ESP_UTILS_LOGI(
         "TWAI started: tx=%d rx=%d bitrate=%d mode=%s",
-        static_cast<int>(node_config.io_cfg.tx),
+        listen_only ? -1 : static_cast<int>(tx_gpio),
         static_cast<int>(rx_gpio),
         bitrate,
         listen_only ? "listen-only" : "normal"

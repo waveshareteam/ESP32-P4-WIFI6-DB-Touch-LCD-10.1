@@ -15,12 +15,8 @@ idf_component_register(
     INCLUDE_DIRS "."
     PRIV_REQUIRES
         ${PROJECT_COMPONENTS}
-        esp_event
         esp_lvgl_adapter
-        esp_netif
-        esp_wifi
         nvs_flash
-        board
 )
 
 spiffs_create_partition_image(storage "${CMAKE_CURRENT_LIST_DIR}/../spiffs" FLASH_IN_PROJECT)

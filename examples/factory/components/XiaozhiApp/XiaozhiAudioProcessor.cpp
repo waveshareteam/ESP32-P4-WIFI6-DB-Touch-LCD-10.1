@@ -24,7 +24,7 @@ constexpr char TAG[] = "XiaozhiAudio";
 // at a normal distance reaches only about -45 dBFS, too quiet for the server ASR;
 // 4.0 adds about 12 dB.
 constexpr float AFE_OUTPUT_LINEAR_GAIN = 4.0f;
-constexpr char AFE_INPUT_FORMAT[] = "M";
+constexpr char AFE_INPUT_FORMAT[] = "MMR";
 static_assert(
     sizeof(AFE_INPUT_FORMAT) - 1 == XiaozhiAudioProcessor::INPUT_CHANNELS,
     "AFE input format must describe every fed channel"
@@ -480,15 +480,15 @@ bool XiaozhiAudioProcessor::createAfe()
 
     char *vad_model = esp_srmodel_filter(models_, ESP_VADN_PREFIX, nullptr);
     afe_config_t *config =
-        afe_config_init(AFE_INPUT_FORMAT, models_, AFE_TYPE_SR, AFE_MODE_LOW_COST);
+        afe_config_init(AFE_INPUT_FORMAT, models_, AFE_TYPE_FD, AFE_MODE_LOW_COST);
     if (!config) {
         ESP_LOGE(TAG, "Failed to create AFE configuration");
         return false;
     }
 
-    // One microphone and no hardware playback reference.
-    config->aec_init = false;
-    config->se_init = false;
+    // The third AFE input channel carries the ES8389 DAC reference.
+    config->aec_init = true;
+    config->se_init = true;
     config->ns_init = false;
     config->vad_init = true;
     config->vad_mode = VAD_MODE_0;

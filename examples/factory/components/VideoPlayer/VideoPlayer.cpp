@@ -230,13 +230,12 @@ namespace esp_brookesia::apps
     bool VideoPlayer::close()
     {
         ESP_UTILS_LOGD("Close");
-        if (!stopPlaybackTask(pdMS_TO_TICKS(2000))) {
+        bool stopped = stopPlaybackTask(pdMS_TO_TICKS(3000));
+        if (!stopped) {
             ESP_LOGE(ESP_UTILS_LOG_TAG, "Playback task did not stop before close");
-            return false;
         }
 
         destroyCloseRequestTimer();
-        releasePlaybackResources();
 
         board_display_lock(-1);
         if (status_label)
@@ -245,6 +244,8 @@ namespace esp_brookesia::apps
             status_label = nullptr;
         }
         board_display_unlock();
+
+        releasePlaybackResources();
 
         if (avi_file_list)
         {
@@ -257,7 +258,7 @@ namespace esp_brookesia::apps
             avi_file_count = 0;
         }
 
-        return true;
+        return stopped;
     }
 
     bool VideoPlayer::init()
@@ -306,6 +307,14 @@ namespace esp_brookesia::apps
             return false;
         }
 
+        // Enable display bypass on the GUI thread before spawning playTask so
+        // close()/pause() waiting on playback_exited cannot deadlock with
+        // esp_lv_adapter_set_dummy_draw() / esp_lv_adapter_pause(-1).
+        if (initDisplayBypass() != ESP_OK) {
+            ESP_LOGE(ESP_UTILS_LOG_TAG, "initDisplayBypass failed");
+            return false;
+        }
+
         loop_playback.store(true);
         is_paused.store(false);
         playback_exited.store(false);
@@ -322,6 +331,7 @@ namespace esp_brookesia::apps
             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT
         );
         if (ret != pdPASS) {
+            deinitDisplayBypass();
             loop_playback.store(false);
             playback_exited.store(true);
             play_task_handle = nullptr;
@@ -633,9 +643,10 @@ namespace esp_brookesia::apps
         }
 
         releaseJpegOutputBuffer();
-        size_t alloc_size = ALIGN_UP(static_cast<size_t>(out_len), 16);
+        const size_t align = data_cache_line_size ? data_cache_line_size : 64;
+        size_t alloc_size = ALIGN_UP(static_cast<size_t>(out_len), align);
         jpeg_output_buffer = static_cast<uint8_t *>(
-            heap_caps_aligned_calloc(16, 1, alloc_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+            heap_caps_aligned_calloc(align, 1, alloc_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (!jpeg_output_buffer) {
             ESP_LOGE(ESP_UTILS_LOG_TAG, "JPEG output buffer allocation failed: %u bytes", static_cast<unsigned>(alloc_size));
             return ESP_ERR_NO_MEM;
@@ -742,6 +753,11 @@ namespace esp_brookesia::apps
         io.outbuf = jpeg_output_buffer;
         ESP_RETURN_ON_FALSE(jpeg_dec_process(jpeg_handle, &io) == JPEG_ERR_OK, ESP_FAIL,
                             ESP_UTILS_LOG_TAG, "JPEG decode process failed");
+
+        ESP_RETURN_ON_ERROR(
+            esp_cache_msync(jpeg_output_buffer, static_cast<size_t>(jpeg_output_buffer_size),
+                            ESP_CACHE_MSYNC_FLAG_DIR_C2M),
+            ESP_UTILS_LOG_TAG, "Sync SW JPEG output buffer failed");
 
         // The software decoder writes exactly width x height pixels.
         frame = {
@@ -1002,7 +1018,7 @@ namespace esp_brookesia::apps
         current_buf_idx = next_buf_idx;
         s_stats.blit.add(esp_timer_get_time() - ppa_end_us);
         s_stats.frames++;
-        playback_stats_maybe_log();
+        // playback_stats_maybe_log();
     }
 
     /*
@@ -1042,7 +1058,9 @@ namespace esp_brookesia::apps
 
             // The ring drains in real time and gains each chunk; a write that blocked
             // returns only once the chunk fits, i.e. with the ring full.
-            const int64_t chunk_ms = static_cast<int64_t>(frame.frame_size) * 1000 / pb->audio_bytes_per_sec;
+            const int64_t chunk_ms = (pb->audio_bytes_per_sec > 0)
+                                         ? (static_cast<int64_t>(frame.frame_size) * 1000 / pb->audio_bytes_per_sec)
+                                         : 0;
             int64_t level = pb->dma_level_ms;
             if (pb->last_write_end_us != 0) {
                 level -= (write_end_us - pb->last_write_end_us) / 1000;
@@ -1219,15 +1237,17 @@ namespace esp_brookesia::apps
                 const auto &a = audio_info.audio_info;
                 ESP_LOGI(ESP_UTILS_LOG_TAG, "Audio: %lu Hz, %u bit, %u ch",
                          static_cast<unsigned long>(a.sample_rate), a.bits_per_sample, a.channel);
-                if (a.format == ESP_EXTRACTOR_AUDIO_FORMAT_PCM && a.sample_rate > 0 && a.bits_per_sample > 0 &&
+                if (a.format == ESP_EXTRACTOR_AUDIO_FORMAT_PCM && a.sample_rate > 0 && a.bits_per_sample >= 8 &&
                         a.channel > 0) {
                     const i2s_slot_mode_t mode = (a.channel <= 1) ? I2S_SLOT_MODE_MONO : I2S_SLOT_MODE_STEREO;
                     esp_err_t codec_ret = board_codec_set_fs(a.sample_rate, a.bits_per_sample, mode);
                     if (codec_ret == ESP_OK) {
-                        pb.has_audio = true;
                         pb.audio_bytes_per_sec = a.sample_rate * a.channel * (a.bits_per_sample / 8);
-                        pb.audio_dma_ms = static_cast<int64_t>(BOARD_I2S_DMA_DESC_NUM) *
-                                          BOARD_I2S_DMA_FRAME_NUM * 1000 / a.sample_rate;
+                        if (pb.audio_bytes_per_sec > 0) {
+                            pb.has_audio = true;
+                            pb.audio_dma_ms = static_cast<int64_t>(BOARD_I2S_DMA_DESC_NUM) *
+                                              BOARD_I2S_DMA_FRAME_NUM * 1000 / a.sample_rate;
+                        }
                     } else {
                         ESP_LOGW(ESP_UTILS_LOG_TAG, "Audio clock setup failed: %s", esp_err_to_name(codec_ret));
                     }
@@ -1380,9 +1400,16 @@ namespace esp_brookesia::apps
             return false;
         }
 
-        int dx = abs((int)points[0].x - (int)touch_start_x);
-        int dy = abs((int)points[0].y - (int)touch_start_y);
-        return dx > SWIPE_EXIT_THRESHOLD || dy > SWIPE_EXIT_THRESHOLD;
+        const uint16_t ui_rotation = board_display_get_rotation();
+        const bool quarter_turn = (ui_rotation == 90) || (ui_rotation == 270);
+        const int ui_height = static_cast<int>(quarter_turn ? display_info.width : display_info.height);
+        if (ui_height <= 0 || static_cast<int>(touch_start_y) < ui_height - SWIPE_EXIT_EDGE_HEIGHT) {
+            return false;
+        }
+
+        const int dy_up = static_cast<int>(touch_start_y) - static_cast<int>(points[0].y);
+        const int dx = abs(static_cast<int>(points[0].x) - static_cast<int>(touch_start_x));
+        return dy_up > SWIPE_EXIT_THRESHOLD && dy_up > dx;
     }
 
     void VideoPlayer::playTask(void *arg)
@@ -1407,8 +1434,6 @@ namespace esp_brookesia::apps
         }
         if (!extractors_registered) {
             ESP_LOGE(ESP_UTILS_LOG_TAG, "Register extractors failed");
-        } else if (self->loop_playback.load() && self->initDisplayBypass() != ESP_OK) {
-            ESP_LOGE(ESP_UTILS_LOG_TAG, "initDisplayBypass failed");
         } else {
             // Loop through every AVI file discovered on the SD card until the app closes.
             while (self->loop_playback.load()) {
@@ -1427,17 +1452,24 @@ namespace esp_brookesia::apps
                     ESP_LOGI(ESP_UTILS_LOG_TAG, "Playing AVI file: %s", self->avi_file_list[i]);
                     self->playFile(self->avi_file_list[i], request_close);
                 }
-                vTaskDelay(pdMS_TO_TICKS(500));
+                for (int d = 0; d < 50 && self->loop_playback.load(); ++d) {
+                    vTaskDelay(pdMS_TO_TICKS(10));
+                }
             }
         }
 
         self->audio_ready.store(false);
 
-        /* initDisplayBypass pauses LVGL. It must be unwound before publishing
-         * a close request, otherwise the GUI timer that consumes that request
-         * can never run. playFile() has joined its workers, so no direct draw
-         * can race this handoff. */
-        self->deinitDisplayBypass();
+        /* initDisplayBypass pauses LVGL. Resume it without acquiring the LVGL lock
+         * so close()/pause() waiting on playback_exited cannot deadlock with
+         * esp_lv_adapter_set_dummy_draw(false), which is called on the GUI thread
+         * by releasePlaybackResources() or closeRequestTimerCallback(). */
+        self->touch_handle = nullptr;
+        self->touch_active = false;
+        if (self->lvgl_paused) {
+            esp_lv_adapter_resume();
+            self->lvgl_paused = false;
+        }
 
         if (request_close)
         {
@@ -1455,7 +1487,13 @@ namespace esp_brookesia::apps
     void VideoPlayer::closeRequestTimerCallback(lv_timer_t *timer)
     {
         auto *self = static_cast<VideoPlayer *>(lv_timer_get_user_data(timer));
-        if (!self || !self->close_requested.load() || !self->playback_exited.load()) {
+        if (!self || !self->playback_exited.load()) {
+            return;
+        }
+        if (self->dummy_enabled) {
+            self->deinitDisplayBypass();
+        }
+        if (!self->close_requested.load()) {
             return;
         }
 

@@ -11,6 +11,7 @@
 #include "SpecAnalyzer.hpp"
 #include <algorithm>
 #include <cmath>
+#include <new>
 #define APP_NAME "SpecAnalyzer"
 
 using namespace std;
@@ -45,7 +46,6 @@ SpecAnalyzer::SpecAnalyzer(bool use_status_bar, bool use_navigation_bar) :
     _mic_labels{},
     _timer(nullptr),
     _audio_task_handle(nullptr),
-    _audio_task_running(false),
     _draw_buf(nullptr)
 {
     // Clear DSP state so the first rendered frame starts from silence.
@@ -66,6 +66,7 @@ SpecAnalyzer::~SpecAnalyzer()
 bool SpecAnalyzer::run(void)
 {
     ESP_UTILS_LOGD("Run");
+    _session_id.fetch_add(1);
 
     lv_obj_t *scr = lv_scr_act();
     lv_obj_set_style_bg_color(scr, lv_color_black(), LV_PART_MAIN);
@@ -137,7 +138,8 @@ bool SpecAnalyzer::run(void)
     }
 
     // The I2S read can block, so it runs outside the LVGL task and publishes smoothed bins.
-    _audio_task_running = true;
+    _audio_task_exited.store(false);
+    _audio_task_running.store(true);
     BaseType_t task_ret = xTaskCreatePinnedToCore(
         audio_fft_task,
         "audio_fft",
@@ -149,12 +151,14 @@ bool SpecAnalyzer::run(void)
     );
     if (task_ret != pdPASS) {
         ESP_UTILS_LOGE("Audio FFT task creation failed!");
-        _audio_task_running = false;
+        _audio_task_running.store(false);
+        _audio_task_exited.store(true);
+        _audio_task_handle = nullptr;
         close();
         return false;
     }
 
-    // Center each label over its channel so both stay inside the round panel.
+    // Center each label over its channel.
     constexpr uint32_t label_colors[MAX_MIC_COUNT] = { 0x00BFFF, 0xFF40FF };
     for (int ch = 0; ch < _mic_count; ch++) {
         _mic_labels[ch] = lv_label_create(scr);
@@ -165,7 +169,7 @@ bool SpecAnalyzer::run(void)
         int channel_center_x = SIDE_MARGIN + ch * (_channel_width + CHANNEL_GAP) + _channel_width / 2;
         lv_obj_align_to(_mic_labels[ch], _canvas, LV_ALIGN_TOP_MID, channel_center_x - _canvas_width / 2, 12);
     }
-    setMicLabelText(_audio_task_running ? nullptr : "Mic unavailable");
+    setMicLabelText(_audio_task_running.load() ? nullptr : "Mic unavailable");
 
     return true;
 }
@@ -260,23 +264,26 @@ bool SpecAnalyzer::init() { return true; }
 bool SpecAnalyzer::deinit() { return true; }
 bool SpecAnalyzer::pause()
 {
+    _session_id.fetch_add(1);
+
     if (_timer) {
         lv_timer_pause(_timer);
     }
 
-    if (_audio_task_running) {
-        _audio_task_running = false;
+    if (_audio_task_running.load() || _audio_task_handle != nullptr) {
+        _audio_task_running.store(false);
 
-        for (int i = 0; i < 20; i++) {
-            if (_audio_task_handle == nullptr) {
+        for (int i = 0; i < 200; i++) {
+            if (_audio_task_exited.load()) {
                 break;
             }
             vTaskDelay(pdMS_TO_TICKS(10));
         }
 
-        if (_audio_task_handle) {
-            vTaskDelete(_audio_task_handle);
+        if (_audio_task_exited.load()) {
             _audio_task_handle = nullptr;
+        } else {
+            ESP_UTILS_LOGE("Timed out waiting for audio FFT task to exit");
         }
     }
 
@@ -287,11 +294,21 @@ bool SpecAnalyzer::pause()
 
 bool SpecAnalyzer::resume()
 {
-    if (_audio_task_running) {
+    _session_id.fetch_add(1);
+
+    if (_audio_task_handle && _audio_task_exited.load()) {
+        _audio_task_handle = nullptr;
+    }
+
+    if (_audio_task_running.load()) {
         if (_timer) {
             lv_timer_resume(_timer);
         }
         return true;
+    }
+    if (_audio_task_handle != nullptr) {
+        ESP_UTILS_LOGW("Audio FFT task is still stopping");
+        return false;
     }
 
     esp_err_t ret = board_codec_init();
@@ -307,7 +324,8 @@ bool SpecAnalyzer::resume()
         return false;
     }
 
-    _audio_task_running = true;
+    _audio_task_exited.store(false);
+    _audio_task_running.store(true);
     BaseType_t task_ret = xTaskCreatePinnedToCore(
         audio_fft_task,
         "audio_fft",
@@ -318,7 +336,9 @@ bool SpecAnalyzer::resume()
         PRO_CPU_NUM
     );
     if (task_ret != pdPASS) {
-        _audio_task_running = false;
+        _audio_task_running.store(false);
+        _audio_task_exited.store(true);
+        _audio_task_handle = nullptr;
         (void)board_codec_dev_stop();
         setMicLabelText("Mic unavailable");
         return false;
@@ -335,11 +355,12 @@ bool SpecAnalyzer::resume()
 void SpecAnalyzer::audio_fft_task(void *pvParameters)
 {
     SpecAnalyzer *app = static_cast<SpecAnalyzer*>(pvParameters);
+    const uint32_t session_id = app->_session_id.load();
     size_t bytes_read = 0;
     constexpr size_t expected_bytes = N_SAMPLES * CAPTURE_CHANNELS * sizeof(int16_t);
     TickType_t last_slot_log_tick = xTaskGetTickCount();
 
-    while (app->_audio_task_running) {
+    while (app->_audio_task_running.load()) {
         esp_err_t ret = board_i2s_read(
             app->_raw_data,
             expected_bytes,
@@ -350,13 +371,25 @@ void SpecAnalyzer::audio_fft_task(void *pvParameters)
         if (ret != ESP_OK || bytes_read < expected_bytes) {
             if (ret == ESP_ERR_INVALID_STATE) {
                 ESP_UTILS_LOGW("I2S recorder is not available; stop spectrum capture");
-                lv_async_call([](void *param) {
-                    SpecAnalyzer *self = static_cast<SpecAnalyzer *>(param);
-                    if (self) {
-                        self->setMicLabelText("Mic unavailable");
+                if (app->_audio_task_running.load()) {
+                    struct AsyncStatusCtx {
+                        SpecAnalyzer *app;
+                        uint32_t session_id;
+                    };
+                    auto *ctx = new (std::nothrow) AsyncStatusCtx{app, session_id};
+                    if (ctx) {
+                        if (lv_async_call([](void *param) {
+                            auto *c = static_cast<AsyncStatusCtx *>(param);
+                            if (c->app && c->app->_session_id.load() == c->session_id) {
+                                c->app->setMicLabelText("Mic unavailable");
+                            }
+                            delete c;
+                        }, ctx) != LV_RESULT_OK) {
+                            delete ctx;
+                        }
                     }
-                }, app);
-                app->_audio_task_running = false;
+                }
+                app->_audio_task_running.store(false);
                 break;
             }
 
@@ -434,7 +467,9 @@ void SpecAnalyzer::audio_fft_task(void *pvParameters)
         vTaskDelay(pdMS_TO_TICKS(1));
     }
 
+    app->_audio_task_running.store(false);
     app->_audio_task_handle = nullptr;
+    app->_audio_task_exited.store(true);
     vTaskDelete(NULL);
 }
 

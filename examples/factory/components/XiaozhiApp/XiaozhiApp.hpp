@@ -30,6 +30,7 @@ class XiaozhiUi;
 class XiaozhiApp: public systems::phone::App {
 public:
     static XiaozhiApp *requestInstance(bool use_status_bar = false, bool use_navigation_bar = false);
+    static void showPreviewImage(uint8_t *rgb565, size_t len, uint16_t w, uint16_t h);
     ~XiaozhiApp();
 
 protected:
@@ -81,6 +82,7 @@ private:
         AppHidden,
         NetworkChanged,
         ActionPressed,
+        BootButtonPressed,
         AnnounceActivation,
         WakeWord,
         TransportConnected,
@@ -128,7 +130,7 @@ private:
     static constexpr int INPUT_TASK_STACK_SIZE = 6 * 1024;
     static constexpr int ENCODER_TASK_STACK_SIZE = 40 * 1024;
     static constexpr int PLAYBACK_TASK_STACK_SIZE = 24 * 1024;
-    static constexpr size_t AFE_INPUT_CHANNELS = 1;
+    static constexpr size_t AFE_INPUT_CHANNELS = 3;
 
     static XiaozhiApp *_instance;
 
@@ -156,6 +158,12 @@ private:
     TaskHandle_t _playback_task = nullptr;
 
     esp_event_handler_instance_t _ip_event_instance = nullptr;
+    bool _preview_pending = false;
+    uint8_t *_pending_preview_buf = nullptr;
+    size_t _pending_preview_len = 0;
+    uint16_t _pending_preview_w = 0;
+    uint16_t _pending_preview_h = 0;
+    static void bootButtonClickCallback(void *arg);
 
     std::atomic<State> _state{State::NetworkRequired};
     std::atomic<ChannelState> _channel_state{ChannelState::Closed};

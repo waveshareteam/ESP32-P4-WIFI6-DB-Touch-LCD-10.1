@@ -20,7 +20,6 @@
 
 #include "board_audio.h"
 #include "board_audio_internal.h"
-#include "board_diag.h"
 
 static const char *TAG = "board_codec";
 
@@ -225,8 +224,8 @@ static esp_err_t board_audio_devices_init(void)
     dev_audio_codec_handles_t *adc = NULL;
     esp_err_t ret = ESP_OK;
 
-    ESP_GOTO_ON_ERROR(board_diag_init_device(ESP_BOARD_DEVICE_NAME_AUDIO_DAC), fail, TAG, "Initialize audio_dac failed");
-    ESP_GOTO_ON_ERROR(board_diag_init_device(ESP_BOARD_DEVICE_NAME_AUDIO_ADC), fail, TAG, "Initialize audio_adc failed");
+    ESP_GOTO_ON_ERROR(esp_board_manager_init_device_by_name(ESP_BOARD_DEVICE_NAME_AUDIO_DAC), fail, TAG, "Initialize audio_dac failed");
+    ESP_GOTO_ON_ERROR(esp_board_manager_init_device_by_name(ESP_BOARD_DEVICE_NAME_AUDIO_ADC), fail, TAG, "Initialize audio_adc failed");
     ESP_GOTO_ON_ERROR(esp_board_manager_get_device_handle(ESP_BOARD_DEVICE_NAME_AUDIO_DAC, (void **)&dac), fail, TAG, "Get audio_dac handle failed");
     ESP_GOTO_ON_ERROR(esp_board_manager_get_device_handle(ESP_BOARD_DEVICE_NAME_AUDIO_ADC, (void **)&adc), fail, TAG, "Get audio_adc handle failed");
     ESP_GOTO_ON_FALSE(dac && dac->codec_dev && adc && adc->codec_dev, ESP_ERR_INVALID_STATE, fail, TAG, "Codec device handle is NULL");
@@ -473,17 +472,53 @@ esp_err_t board_audio_get_mic_layout(board_mic_layout_t *layout)
     dev_audio_codec_config_t *adc_cfg = NULL;
     ESP_RETURN_ON_ERROR(esp_board_manager_get_device_config(ESP_BOARD_DEVICE_NAME_AUDIO_ADC, (void **)&adc_cfg), TAG,
                         "Get audio_adc config failed");
-    ESP_RETURN_ON_FALSE(adc_cfg && adc_cfg->codec_adc_cfg.label &&
-                        strcmp(adc_cfg->codec_adc_cfg.label, "FL,FR") == 0,
-                        ESP_ERR_NOT_SUPPORTED, TAG, "Unsupported microphone layout");
-    *layout = (board_mic_layout_t) {
-        .mic_num = 2,
-        .mic_channel_index = {BOARD_MIC1_CHANNEL_INDEX, BOARD_MIC2_CHANNEL_INDEX},
-        .mic_label = {"FL", "FR"},
-        .mic_mask = 3,
+    ESP_RETURN_ON_FALSE(adc_cfg && adc_cfg->codec_adc_cfg.label && adc_cfg->codec_adc_cfg.label[0] != '\0',
+                        ESP_ERR_NOT_SUPPORTED, TAG, "Microphone layout label is missing");
+
+    board_mic_layout_t parsed = {
         .echo_ref_channel_index = -1,
-        .echo_ref_mask = 0,
     };
+
+    const char *p = adc_cfg->codec_adc_cfg.label;
+    uint8_t slot_idx = 0;
+    while (*p != '\0') {
+        while (*p == ' ' || *p == '\t' || *p == ',') {
+            p++;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        const char *start = p;
+        while (*p != '\0' && *p != ',') {
+            p++;
+        }
+        size_t len = (size_t)(p - start);
+        while (len > 0 && (start[len - 1] == ' ' || start[len - 1] == '\t')) {
+            len--;
+        }
+        if (len > 0 && slot_idx < 16) {
+            if ((len == 2 && strncmp(start, "RE", 2) == 0) ||
+                    (len == 3 && strncmp(start, "REF", 3) == 0) ||
+                    (len == 3 && strncmp(start, "AEC", 3) == 0)) {
+                parsed.echo_ref_channel_index = (int8_t)slot_idx;
+                parsed.echo_ref_mask |= (uint16_t)(1U << slot_idx);
+            } else if (parsed.mic_num < BOARD_MIC_MAX_NUM &&
+                       !(len == 2 && strncmp(start, "NA", 2) == 0)) {
+                const uint8_t idx = parsed.mic_num;
+                const size_t copy_len = len < 2 ? len : 2;
+                parsed.mic_channel_index[idx] = slot_idx;
+                memcpy(parsed.mic_label[idx], start, copy_len);
+                parsed.mic_label[idx][copy_len] = '\0';
+                parsed.mic_mask |= (uint16_t)(1U << slot_idx);
+                parsed.mic_num++;
+            }
+            slot_idx++;
+        }
+    }
+
+    ESP_RETURN_ON_FALSE(parsed.mic_num > 0, ESP_ERR_NOT_SUPPORTED, TAG,
+                        "No microphone channels in label '%s'", adc_cfg->codec_adc_cfg.label);
+    *layout = parsed;
     return ESP_OK;
 }
 
@@ -546,14 +581,19 @@ esp_err_t board_codec_set_voice_fs(uint32_t rate, uint32_t bits_cfg)
 
 esp_err_t board_codec_volume_set(int volume, int *volume_set)
 {
-    (void)volume_set;
     ESP_RETURN_ON_ERROR(board_audio_output_lock(), TAG, "Lock codec volume failed");
-    _vloume_intensity = volume;
-    esp_err_t ret = esp_codec_dev_set_out_vol(play_dev_handle, volume);
-    board_audio_output_unlock();
-    if (ret != ESP_OK) {
-        board_diag_set_failed_device(ESP_BOARD_DEVICE_NAME_AUDIO_DAC);
+    if (!play_dev_handle) {
+        board_audio_output_unlock();
+        return ESP_ERR_INVALID_STATE;
     }
+    esp_err_t ret = esp_codec_dev_set_out_vol(play_dev_handle, volume);
+    if (ret == ESP_OK) {
+        _vloume_intensity = volume;
+        if (volume_set != NULL) {
+            *volume_set = volume;
+        }
+    }
+    board_audio_output_unlock();
     ESP_RETURN_ON_ERROR(ret, TAG, "Set Codec volume failed");
 
     ESP_LOGI(TAG, "Setting volume: %d", volume);
@@ -588,6 +628,7 @@ esp_err_t board_codec_dev_stop(void)
     if (play_dev_handle) {
         update_codec_result(&ret, esp_codec_dev_close(play_dev_handle));
     }
+    output_resampler_release();
 
     board_audio_unlock();
     return ret;
@@ -617,7 +658,6 @@ esp_err_t board_codec_init(void)
 
     ret = board_codec_set_fs(CODEC_DEFAULT_SAMPLE_RATE, CODEC_DEFAULT_BIT_WIDTH, CODEC_DEFAULT_CHANNEL);
     if (ret != ESP_OK) {
-        board_diag_set_failed_device(ESP_BOARD_DEVICE_NAME_AUDIO_DAC);
         goto cleanup;
     }
     _is_audio_init = true;

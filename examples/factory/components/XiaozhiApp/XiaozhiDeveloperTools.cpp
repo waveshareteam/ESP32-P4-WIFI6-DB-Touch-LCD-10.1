@@ -8,12 +8,14 @@
 
 #include "Camera.hpp"
 #include "SettingsStorage.hpp"
+#include "XiaozhiApp.hpp"
 #include "board.h"
 #include "cJSON.h"
 #include "esp_app_desc.h"
 #include "esp_chip_info.h"
 #include "esp_heap_caps.h"
 #include "esp_idf_version.h"
+#include "esp_jpeg_dec.h"
 #include "esp_mcp_engine.h"
 #include "esp_mcp_tool.h"
 #include "esp_netif.h"
@@ -32,6 +34,48 @@ esp_xiaozhi_chat_handle_t camera_chat = 0;
 std::mutex reboot_mutex;
 esp_timer_handle_t reboot_timer = nullptr;
 
+bool queuePreviewFromJpeg(const uint8_t *jpeg, size_t jpeg_len)
+{
+    if (!jpeg || jpeg_len == 0) {
+        return false;
+    }
+    jpeg_dec_config_t config = DEFAULT_JPEG_DEC_CONFIG();
+    config.output_type = JPEG_PIXEL_FORMAT_RGB565_LE;
+    jpeg_dec_handle_t dec = nullptr;
+    if (jpeg_dec_open(&config, &dec) != JPEG_ERR_OK || !dec) {
+        return false;
+    }
+
+    jpeg_dec_io_t io = {};
+    io.inbuf = const_cast<uint8_t *>(jpeg);
+    io.inbuf_len = static_cast<int>(jpeg_len);
+    jpeg_dec_header_info_t header = {};
+    int out_len = 0;
+    uint8_t *out_buf = nullptr;
+    bool ok = false;
+
+    if (jpeg_dec_parse_header(dec, &io, &header) == JPEG_ERR_OK &&
+            header.width > 0 && header.height > 0 &&
+            jpeg_dec_get_outbuf_len(dec, &out_len) == JPEG_ERR_OK && out_len > 0) {
+        out_buf = static_cast<uint8_t *>(
+            heap_caps_aligned_alloc(16, static_cast<size_t>(out_len), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (out_buf) {
+            io.outbuf = out_buf;
+            if (jpeg_dec_process(dec, &io) == JPEG_ERR_OK) {
+                ok = true;
+            }
+        }
+    }
+    jpeg_dec_close(dec);
+
+    if (ok) {
+        XiaozhiApp::showPreviewImage(out_buf, static_cast<size_t>(out_len), header.width, header.height);
+    } else if (out_buf) {
+        heap_caps_free(out_buf);
+    }
+    return ok;
+}
+
 esp_mcp_value_t explainImage(const esp_mcp_property_list_t *properties)
 {
     std::lock_guard<std::mutex> lock(camera_mutex);
@@ -46,6 +90,7 @@ esp_mcp_value_t explainImage(const esp_mcp_property_list_t *properties)
     size_t jpeg_len = 0;
     ret = Camera::requestInstance()->captureJpeg(&jpeg, &jpeg_len);
     if (ret != ESP_OK) return esp_mcp_value_create_string("Camera capture failed or camera is busy");
+    queuePreviewFromJpeg(jpeg, jpeg_len);
     esp_xiaozhi_camera_config_t config = {};
     config.explain_url = url;
     config.explain_token = token;

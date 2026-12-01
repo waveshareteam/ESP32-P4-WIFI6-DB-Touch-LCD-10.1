@@ -1,12 +1,12 @@
 <h1 align="center">ESP-Brookesia Factory Firmware</h1>
 
 <p align="center">
-  <a href="https://github.com/espressif/esp-idf/releases"><img src="https://img.shields.io/badge/ESP--IDF-v5.5.6%20%7C%20v6.1-E7352C?logo=espressif" alt="ESP-IDF"></a>
+  <a href="https://github.com/espressif/esp-idf/releases"><img src="https://img.shields.io/badge/ESP--IDF-v5.5.6%20%7C%20v6.1.1-E7352C?logo=espressif" alt="ESP-IDF"></a>
   <a href="https://www.espressif.com/en/products/socs/esp32-p4"><img src="https://img.shields.io/badge/target-ESP32--P4-1F6FEB" alt="Target"></a>
   <a href="https://lvgl.io/"><img src="https://img.shields.io/badge/LVGL-9.4.0-2AA9E0?logo=lvgl" alt="LVGL"></a>
 </p>
 
-<p align="center">English | <a href="README_CN.md">简体中文</a></p>
+<p align="center">English | <a href="README_ZH.md">简体中文</a></p>
 
 <p align="center">
   Factory firmware for the Waveshare ESP32-P4-WIFI6-DB-Touch-LCD-10.1, built on the ESP-Brookesia phone-style launcher, with multimedia, camera, RS485/RS232, CAN and Xiaozhi AI voice assistant apps.
@@ -31,15 +31,15 @@
   <tr><td>RS485</td><td>SP3485EN</td><td>3.3 V half-duplex RS-485 transceiver</td></tr>
 </table>
 
-> See the [board user guide](../../docs/hw-reference/USER_GUIDE.md) for more hardware details.
->
-> Board definition: [Board Manager configuration](../../components/waveshare_boards/esp32_p4_wifi6_db_touch_lcd_10_1/) | Pins and interfaces: [hardware reference](../../docs/hw-reference/USER_GUIDE.md)
+> Board definition: `waveshare/waveshare_boards` (`esp32_p4_wifi6_db_touch_lcd_10_1`)
 
 ## 🛠️ Build and flash
 
-You need ESP-IDF v5.5.x or v6.1 and network access to the ESP Component Registry. Run from this directory:
+You need ESP-IDF v5.5.6 or v6.1.1 and network access to the ESP Component Registry. Run from this directory:
 
 ```sh
+python -m pip install --upgrade esp-bmgr-assist
+idf.py bmgr -b esp32_p4_wifi6_db_touch_lcd_10_1
 idf.py set-target esp32p4
 idf.py build
 idf.py -p PORT flash monitor
@@ -67,7 +67,7 @@ The 32 MiB flash layout is defined in `partitions.csv`; the partition table is a
 
 <table>
   <tr>
-    <td align="center"><img src="components/DrawPanel/assets/img_app_drawpanel.png" width="64" alt="DrawPanel icon"><br><b>DrawPanel</b></td>
+    <td align="center"><img src="components/draw/assets/img_app_drawpanel.png" width="64" alt="DrawPanel icon"><br><b>DrawPanel</b></td>
     <td align="center"><img src="components/brookesia_app_squareline_demo/assets/esp_brookesia_app_icon_launcher_squareline_112_112.png" width="64" alt="Squareline icon"><br><b>Squareline</b></td>
     <td align="center"><img src="components/brookesia_app_calculator/assets/img_app_calculator.png" width="64" alt="Calculator icon"><br><b>Calculator</b></td>
     <td align="center"><img src="components/SpecAnalyzer/assets/img_app_specanalyzer.png" width="64" alt="SpecAnalyzer icon"><br><b>SpecAnalyzer</b></td>
@@ -85,7 +85,7 @@ The 32 MiB flash layout is defined in `partitions.csv`; the partition table is a
 
 <table>
   <tr><th>Application</th><th>Function</th><th>Component directory</th></tr>
-  <tr><td>DrawPanel</td><td>Fixed canvas; drawing near the edges does not drag the app</td><td><code>components/DrawPanel/</code></td></tr>
+  <tr><td>DrawPanel</td><td>Fixed canvas; drawing near the edges does not drag the app</td><td><code>components/draw/</code></td></tr>
   <tr><td>Squareline</td><td>Registry-installed Squareline Studio UI demo and app template</td><td><code>components/brookesia_app_squareline_demo/</code></td></tr>
   <tr><td>Calculator</td><td>Touch-friendly Brookesia calculator</td><td><code>components/brookesia_app_calculator/</code></td></tr>
   <tr><td>SpecAnalyzer</td><td>FFT spectrum of the on-board microphones</td><td><code>components/SpecAnalyzer/</code></td></tr>
@@ -98,7 +98,7 @@ The 32 MiB flash layout is defined in `partitions.csv`; the partition table is a
   <tr><td>AIChats</td><td>Network check, Xiaozhi activation, WakeNet wake word, VAD, Opus uplink/downlink, server text, emotions and TTS</td><td><code>components/XiaozhiApp/</code></td></tr>
 </table>
 
-In addition, `components/brookesia_core/` is the local ESP-Brookesia core, and `components/board/` provides the display, audio, camera, storage and Wi-Fi layer on top of ESP Board Manager, using the board definition in [`components/waveshare_boards/`](../../components/waveshare_boards/).
+In addition, `components/brookesia_core/` is the local ESP-Brookesia core, and `components/board/` provides the display, audio, camera, storage and Wi-Fi layer on top of ESP Board Manager (`waveshare/waveshare_boards`).
 
 ## 🚀 Quick start
 
@@ -121,23 +121,34 @@ Once AIChats is activated and in standby, say the wake word **"Ni Hao Xiao Zhi" 
   <tr><td>Close / switch apps</td><td>Closing AIChats disconnects and reopening reconnects automatically; switching to another app keeps the connection</td></tr>
 </table>
 
-> [!NOTE]
-> The firmware does not register any MCP tools yet, so Xiaozhi cannot control device functions such as volume, brightness or the camera by voice.
+### MCP device tools
+
+AIChats registers 9 MCP tools (`components/XiaozhiApp/XiaozhiDeveloperTools.cpp`) so Xiaozhi can inspect and control the board by voice:
+
+| Tool | Function |
+| --- | --- |
+| `device.audio.set_volume` | Set speaker volume (`0`–`95`) and save it |
+| `device.audio.set_mute` | Mute (`true`) or unmute (`false`) the speaker |
+| `device.display.set_brightness` | Set display brightness (`20`–`100`) and save it |
+| `device.display.set_screen` | Turn the screen backlight on (`true`) or off (`false`) |
+| `device.get_status` | Get volume, display brightness, and free memory |
+| `device.network.get_wifi_status` | Get Wi-Fi enabled state, link state, SSID, and IPv4 address |
+| `device.get_info` | Get chip, firmware, ESP-IDF versions, display size, microphones, and Wi-Fi co-processor info |
+| `device.system.reboot` | Restart the device (only when explicitly requested) |
+| `self.camera.explain_image` | Take a photo and answer a question about it |
 
 ### Change the wake word
 
-The default wake word is "Ni Hao Xiao Zhi" (`wn9l_nihaoxiaozhi_tts3`). Change it in `menuconfig`:
+The default wake word is "Ni Hao Xiao Zhi" (`wn9s_nihaoxiaozhi`, configured by `CONFIG_SR_WN_WN9S_NIHAOXIAOZHI=y` in `sdkconfig.defaults`). Change it in `menuconfig`:
 
 ```text
 idf.py menuconfig
   ESP Speech Recognition
-    Load Multiple Wake Words (WakeNet9)
-      [ ] 你好小智 (wn9l_nihaoxiaozhi_tts3)   <- deselect
-      [*] Hi,ESP (wn9_hiesp)                  <- select the new wake word
+    Load Multiple Wake Words (WakeNet9s)
+      [ ] 你好小智 (wn9s_nihaoxiaozhi)        <- deselect (and select another WakeNet9/WakeNet9s/WakeNet9l model)
 ```
 
 - Select only one wake word: the firmware loads only the first WakeNet model it finds.
-- ESP32-P4 supports WakeNet9 / WakeNet9l; do not select models from the WakeNet9s menu.
 - Wake-word models are packed into `srmodels.bin`, so rebuild and run a full `flash` after the change; `app-flash` does not apply it.
 - The model must fit in the 960 KiB `model` partition.
 

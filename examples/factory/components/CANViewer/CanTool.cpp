@@ -126,6 +126,22 @@ lv_obj_t *make_button(
     return button;
 }
 
+// Transparent, non-scrollable flex container sized to its content by default.
+lv_obj_t *make_box(lv_obj_t *parent, lv_flex_flow_t flow, int gap)
+{
+    lv_obj_t *box = lv_obj_create(parent);
+    lv_obj_set_size(box, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    style_transparent(box);
+    lv_obj_set_style_pad_column(box, gap, 0);
+    lv_obj_set_style_pad_row(box, gap, 0);
+    lv_obj_set_flex_flow(box, flow);
+    lv_obj_set_flex_align(
+        box, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER
+    );
+    lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+    return box;
+}
+
 void set_checked(lv_obj_t *obj, bool checked)
 {
     if (obj == nullptr) {
@@ -328,7 +344,7 @@ bool CanTool::run(void)
     int width = lv_area_get_width(&visual_area);
     int height = lv_area_get_height(&visual_area);
     if (width <= 0 || height <= 0) {
-        width = 800;
+        width = 720;
         height = 1280;
     }
 
@@ -345,19 +361,29 @@ bool CanTool::run(void)
 
 void CanTool::createUi(lv_obj_t *screen, int width, int height)
 {
-    const int pad_x = std::max(18, width * 4 / 100);
-    const int pad_y = std::max(14, height * 2 / 100);
+    _landscape = width > height;
+    const int pad_x = _landscape ? 16 : std::max(18, width * 4 / 100);
+    const int pad_y = _landscape ? 12 : std::max(14, height * 2 / 100);
     _layout_w = width;
     _layout_h = height;
     _content_w = width - 2 * pad_x;
-    _compact_layout = height < 900;
-    _narrow_layout = _content_w < 620;
+    // The stacked portrait layout has its own fallbacks for short / narrow
+    // screens; the landscape layout fits without them.
+    _compact_layout = !_landscape && height < 900;
+    _narrow_layout = !_landscape && _content_w < 620;
+    _root_pad = pad_y;
+    _keyboard_h = height * 40 / 100;
 
     _root = lv_obj_create(screen);
     lv_obj_set_size(_root, _content_w, height - 2 * pad_y);
-    lv_obj_center(_root);
+    if (_landscape) {
+        // Anchored to the top so it can shrink above the keyboard.
+        lv_obj_align(_root, LV_ALIGN_TOP_MID, 0, pad_y);
+    } else {
+        lv_obj_center(_root);
+    }
     style_transparent(_root);
-    lv_obj_set_style_pad_row(_root, _compact_layout ? 10 : 14, 0);
+    lv_obj_set_style_pad_row(_root, (_landscape || _compact_layout) ? 10 : 14, 0);
     lv_obj_set_flex_flow(_root, LV_FLEX_FLOW_COLUMN);
     if (_compact_layout) {
         lv_obj_set_scroll_dir(_root, LV_DIR_VER);
@@ -367,11 +393,15 @@ void CanTool::createUi(lv_obj_t *screen, int width, int height)
         lv_obj_remove_flag(_root, LV_OBJ_FLAG_SCROLLABLE);
     }
 
-    createHeader(_root);
-    createConnectionCard(_root);
-    createBusStatus(_root);
-    createFramesSection(_root);
-    createTransmitSection(_root);
+    if (_landscape) {
+        createLandscapeUi(_root);
+    } else {
+        createHeader(_root);
+        createConnectionCard(_root);
+        createBusStatus(_root);
+        createFramesSection(_root);
+        createTransmitSection(_root);
+    }
 
     updateBitrateSummary();
     updateConfigWidgets();
@@ -412,6 +442,7 @@ void CanTool::deleteUiObjects()
 void CanTool::clearUiPointers()
 {
     _root = nullptr;
+    _top_bar = nullptr;
     _status_dot = nullptr;
     _status_label = nullptr;
     for (auto &button : _operating_mode_buttons) {
@@ -719,6 +750,11 @@ void CanTool::createFramesSection(lv_obj_t *parent)
         clear_button, clear_btn_event_cb, LV_EVENT_CLICKED, this
     );
 
+    createFrameTable(card, _content_w);
+}
+
+void CanTool::createFrameTable(lv_obj_t *card, int table_w)
+{
     lv_obj_t *frame_view = lv_obj_create(card);
     lv_obj_set_width(frame_view, LV_PCT(100));
     lv_obj_set_height(frame_view, 0);
@@ -749,8 +785,8 @@ void CanTool::createFramesSection(lv_obj_t *parent)
     );
     lv_obj_remove_flag(columns, LV_OBJ_FLAG_SCROLLABLE);
 
-    const bool wide_table = _content_w >= 820;
-    const bool narrow_table = _content_w < 620;
+    const bool wide_table = table_w >= 820;
+    const bool narrow_table = table_w < 620;
     int column_widths[FRAME_COLUMN_COUNT] = {};
     if (wide_table) {
         const int widths[FRAME_COLUMN_COUNT] = {
@@ -887,19 +923,7 @@ void CanTool::createTransmitSection(lv_obj_t *parent)
     );
     lv_obj_remove_flag(meta_row, LV_OBJ_FLAG_SCROLLABLE);
 
-    _tx_id_textarea = lv_textarea_create(meta_row);
-    lv_obj_set_size(
-        _tx_id_textarea, _narrow_layout ? LV_PCT(100) : 148, 64
-    );
-    lv_textarea_set_one_line(_tx_id_textarea, true);
-    lv_textarea_set_max_length(_tx_id_textarea, 10);
-    lv_textarea_set_accepted_chars(_tx_id_textarea, "0123456789abcdefABCDEFxX");
-    lv_textarea_set_placeholder_text(_tx_id_textarea, "ID (hex)");
-    lv_textarea_set_text(_tx_id_textarea, TX_DEFAULT_ID);
-    style_textarea(_tx_id_textarea);
-    lv_obj_add_event_cb(
-        _tx_id_textarea, tx_textarea_event_cb, LV_EVENT_ALL, this
-    );
+    createTxIdTextarea(meta_row, _narrow_layout ? LV_PCT(100) : 148, 64);
 
     const char *format_names[] = {"STD", "EXT"};
     for (int i = 0; i < 2; i++) {
@@ -927,19 +951,7 @@ void CanTool::createTransmitSection(lv_obj_t *parent)
         );
     }
 
-    lv_obj_t *dlc_box = lv_obj_create(meta_row);
-    lv_obj_set_size(dlc_box, _narrow_layout ? 108 : 98, 60);
-    lv_obj_set_style_bg_color(dlc_box, lv_color_hex(COLOR_SURFACE), 0);
-    lv_obj_set_style_bg_opa(dlc_box, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(dlc_box, lv_color_hex(COLOR_BORDER), 0);
-    lv_obj_set_style_border_width(dlc_box, 1, 0);
-    lv_obj_set_style_radius(dlc_box, 12, 0);
-    lv_obj_set_style_pad_all(dlc_box, 0, 0);
-    lv_obj_remove_flag(dlc_box, LV_OBJ_FLAG_SCROLLABLE);
-    _dlc_label = make_label(
-        dlc_box, "DLC 0", &lv_font_montserrat_20, COLOR_TEXT_MUTED
-    );
-    lv_obj_center(_dlc_label);
+    createDlcBox(meta_row, _narrow_layout ? 108 : 98, 60);
 
     lv_obj_t *data_row = lv_obj_create(card);
     lv_obj_set_size(data_row, LV_PCT(100), 76);
@@ -952,23 +964,7 @@ void CanTool::createTransmitSection(lv_obj_t *parent)
     );
     lv_obj_remove_flag(data_row, LV_OBJ_FLAG_SCROLLABLE);
 
-    _tx_data_textarea = lv_textarea_create(data_row);
-    lv_obj_set_width(_tx_data_textarea, 0);
-    lv_obj_set_height(_tx_data_textarea, 68);
-    lv_obj_set_flex_grow(_tx_data_textarea, 1);
-    lv_textarea_set_one_line(_tx_data_textarea, true);
-    lv_textarea_set_max_length(_tx_data_textarea, 32);
-    lv_textarea_set_accepted_chars(
-        _tx_data_textarea, "0123456789abcdefABCDEF ,"
-    );
-    lv_textarea_set_placeholder_text(
-        _tx_data_textarea, "Data bytes: 00 11 22 33"
-    );
-    lv_textarea_set_text(_tx_data_textarea, TX_DEFAULT_DATA);
-    style_textarea(_tx_data_textarea);
-    lv_obj_add_event_cb(
-        _tx_data_textarea, tx_textarea_event_cb, LV_EVENT_ALL, this
-    );
+    createTxDataTextarea(data_row, 68);
 
     _send_button = make_button(
         data_row, "Send", _narrow_layout ? 112 : 132, 68, true
@@ -985,6 +981,250 @@ void CanTool::createTransmitSection(lv_obj_t *parent)
     );
 }
 
+void CanTool::createTxIdTextarea(lv_obj_t *parent, int width, int height)
+{
+    _tx_id_textarea = lv_textarea_create(parent);
+    lv_obj_set_size(_tx_id_textarea, width, height);
+    lv_textarea_set_one_line(_tx_id_textarea, true);
+    lv_textarea_set_max_length(_tx_id_textarea, 10);
+    lv_textarea_set_accepted_chars(_tx_id_textarea, "0123456789abcdefABCDEFxX");
+    lv_textarea_set_placeholder_text(_tx_id_textarea, "ID (hex)");
+    lv_textarea_set_text(_tx_id_textarea, TX_DEFAULT_ID);
+    style_textarea(_tx_id_textarea);
+    lv_obj_add_event_cb(
+        _tx_id_textarea, tx_textarea_event_cb, LV_EVENT_ALL, this
+    );
+}
+
+void CanTool::createTxDataTextarea(lv_obj_t *parent, int height)
+{
+    _tx_data_textarea = lv_textarea_create(parent);
+    lv_obj_set_width(_tx_data_textarea, 0);
+    lv_obj_set_height(_tx_data_textarea, height);
+    lv_obj_set_flex_grow(_tx_data_textarea, 1);
+    lv_textarea_set_one_line(_tx_data_textarea, true);
+    lv_textarea_set_max_length(_tx_data_textarea, 32);
+    lv_textarea_set_accepted_chars(
+        _tx_data_textarea, "0123456789abcdefABCDEF ,"
+    );
+    lv_textarea_set_placeholder_text(
+        _tx_data_textarea, "Data bytes: 00 11 22 33"
+    );
+    lv_textarea_set_text(_tx_data_textarea, TX_DEFAULT_DATA);
+    style_textarea(_tx_data_textarea);
+    lv_obj_add_event_cb(
+        _tx_data_textarea, tx_textarea_event_cb, LV_EVENT_ALL, this
+    );
+}
+
+void CanTool::createDlcBox(lv_obj_t *parent, int width, int height)
+{
+    lv_obj_t *dlc_box = lv_obj_create(parent);
+    lv_obj_set_size(dlc_box, width, height);
+    lv_obj_set_style_bg_color(dlc_box, lv_color_hex(COLOR_SURFACE), 0);
+    lv_obj_set_style_bg_opa(dlc_box, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(dlc_box, lv_color_hex(COLOR_BORDER), 0);
+    lv_obj_set_style_border_width(dlc_box, 1, 0);
+    lv_obj_set_style_radius(dlc_box, 12, 0);
+    lv_obj_set_style_pad_all(dlc_box, 0, 0);
+    lv_obj_remove_flag(dlc_box, LV_OBJ_FLAG_SCROLLABLE);
+    _dlc_label = make_label(
+        dlc_box, "DLC 0", &lv_font_montserrat_20, COLOR_TEXT_MUTED
+    );
+    lv_obj_center(_dlc_label);
+}
+
+void CanTool::createLandscapeUi(lv_obj_t *parent)
+{
+    const int btn_h = 46;
+
+    // ---- Top bar: title + status | operating mode | bitrate | settings ----
+    _top_bar = make_box(parent, LV_FLEX_FLOW_ROW, 0);
+    lv_obj_set_size(_top_bar, LV_PCT(100), 60);
+    lv_obj_set_flex_align(
+        _top_bar, LV_FLEX_ALIGN_SPACE_BETWEEN,
+        LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER
+    );
+
+    lv_obj_t *title = make_box(_top_bar, LV_FLEX_FLOW_ROW, 10);
+    make_label(title, "CAN Monitor", &lv_font_montserrat_24, COLOR_TEXT);
+    _status_dot = lv_obj_create(title);
+    lv_obj_set_size(_status_dot, 12, 12);
+    lv_obj_set_style_radius(_status_dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(_status_dot, 0, 0);
+    lv_obj_set_style_bg_color(_status_dot, lv_color_hex(COLOR_WARNING), 0);
+    lv_obj_set_style_margin_left(_status_dot, 8, 0);
+    lv_obj_remove_flag(_status_dot, LV_OBJ_FLAG_SCROLLABLE);
+    _status_label = make_label(
+        title, "Pins NC", &lv_font_montserrat_20, COLOR_WARNING
+    );
+
+    lv_obj_t *mode_row = make_box(_top_bar, LV_FLEX_FLOW_ROW, 4);
+    lv_obj_set_height(mode_row, btn_h + 10);
+    lv_obj_set_style_bg_color(mode_row, lv_color_hex(COLOR_SURFACE), 0);
+    lv_obj_set_style_bg_opa(mode_row, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(mode_row, lv_color_hex(COLOR_BORDER), 0);
+    lv_obj_set_style_border_width(mode_row, 1, 0);
+    lv_obj_set_style_radius(mode_row, 14, 0);
+    lv_obj_set_style_pad_all(mode_row, 4, 0);
+    const char *mode_names[] = {"Normal", "Listen Only"};
+    for (int i = 0; i < 2; i++) {
+        _operating_mode_buttons[i] = make_button(
+            mode_row, mode_names[i], i == 0 ? 120 : 160, btn_h
+        );
+        lv_obj_add_event_cb(
+            _operating_mode_buttons[i],
+            operating_mode_btn_event_cb,
+            LV_EVENT_CLICKED,
+            this
+        );
+    }
+
+    lv_obj_t *summary = make_box(_top_bar, LV_FLEX_FLOW_ROW, 10);
+    _bitrate_summary_label = make_label(
+        summary, "", &lv_font_montserrat_20, COLOR_TEXT
+    );
+    make_label(summary, "|", &lv_font_montserrat_20, COLOR_BORDER);
+    make_label(summary, "Classic CAN", &lv_font_montserrat_20, COLOR_TEXT_MUTED);
+
+    lv_obj_t *settings_btn = make_button(
+        _top_bar, LV_SYMBOL_SETTINGS, 60, btn_h + 6
+    );
+    lv_obj_add_event_cb(
+        settings_btn, settings_btn_event_cb, LV_EVENT_CLICKED, this
+    );
+
+    // ---- Middle: frame table (left) + bus status and view tools (right) ----
+    const int side_w = 270;
+    const int gap = 10;
+    lv_obj_t *middle = make_box(parent, LV_FLEX_FLOW_ROW, gap);
+    lv_obj_set_size(middle, LV_PCT(100), 0);
+    lv_obj_set_flex_grow(middle, 1);
+
+    lv_obj_t *frames = lv_obj_create(middle);
+    lv_obj_set_size(frames, 0, LV_PCT(100));
+    lv_obj_set_flex_grow(frames, 1);
+    style_card(frames, 16);
+    lv_obj_set_style_pad_all(frames, 12, 0);
+    lv_obj_set_style_pad_row(frames, 8, 0);
+    lv_obj_set_flex_flow(frames, LV_FLEX_FLOW_COLUMN);
+    lv_obj_remove_flag(frames, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *heading = make_box(frames, LV_FLEX_FLOW_ROW, 0);
+    lv_obj_set_size(heading, LV_PCT(100), 30);
+    lv_obj_set_flex_align(
+        heading, LV_FLEX_ALIGN_SPACE_BETWEEN,
+        LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER
+    );
+    make_label(heading, "FRAMES", &lv_font_montserrat_24, COLOR_PRIMARY);
+    _frame_count_label = make_label(
+        heading, "0 frames", &lv_font_montserrat_20, COLOR_TEXT_MUTED
+    );
+
+    createFrameTable(frames, _content_w - side_w - gap - 2 * 13);
+
+    // Scrollable as a fallback: it does not fit while the keyboard is up.
+    lv_obj_t *side = lv_obj_create(middle);
+    lv_obj_set_size(side, side_w, LV_PCT(100));
+    style_card(side, 16);
+    lv_obj_set_style_pad_all(side, 14, 0);
+    lv_obj_set_style_pad_row(side, 8, 0);
+    lv_obj_set_flex_flow(side, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_scroll_dir(side, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(side, LV_SCROLLBAR_MODE_AUTO);
+
+    auto add_row = [&](int height) -> lv_obj_t * {
+        lv_obj_t *row = make_box(side, LV_FLEX_FLOW_ROW, 8);
+        lv_obj_set_size(row, LV_PCT(100), height);
+        return row;
+    };
+    auto add_status = [&](lv_obj_t *row, const char *name, const char *value,
+                          uint32_t color, lv_obj_t **value_label) {
+        lv_obj_t *cell = make_box(row, LV_FLEX_FLOW_ROW, 8);
+        lv_obj_set_width(cell, 0);
+        lv_obj_set_flex_grow(cell, 1);
+        make_label(cell, name, &lv_font_montserrat_20, COLOR_TEXT_MUTED);
+        *value_label = make_label(cell, value, &lv_font_montserrat_22, color);
+    };
+    auto add_cell = [&](lv_obj_t *row, const char *text,
+                        lv_event_cb_t cb) -> lv_obj_t * {
+        lv_obj_t *button = make_button(row, text, 0, btn_h);
+        lv_obj_set_flex_grow(button, 1);
+        lv_obj_add_event_cb(button, cb, LV_EVENT_CLICKED, this);
+        return button;
+    };
+
+    lv_obj_t *row = add_row(LV_SIZE_CONTENT);
+    add_status(row, "STATE", "Stopped", COLOR_WARNING, &_bus_state_label);
+    row = add_row(LV_SIZE_CONTENT);
+    add_status(row, "TX", "0", COLOR_TX, &_tx_count_label);
+    add_status(row, "RX", "0", COLOR_RX, &_rx_count_label);
+    row = add_row(LV_SIZE_CONTENT);
+    add_status(row, "TEC", "0", COLOR_TEXT, &_tec_label);
+    add_status(row, "REC", "0", COLOR_TEXT, &_rec_label);
+
+    lv_obj_t *show_label = make_label(
+        side, "Show", &lv_font_montserrat_20, COLOR_TEXT_MUTED
+    );
+    lv_obj_set_style_margin_top(show_label, 8, 0);
+    row = add_row(btn_h);
+    const char *filter_names[] = {"All", "STD", "EXT"};
+    for (int i = 0; i < 3; i++) {
+        _frame_filter_buttons[i] = add_cell(
+            row, filter_names[i], frame_filter_btn_event_cb
+        );
+    }
+
+    row = add_row(btn_h);
+    _advanced_filter_button = add_cell(row, "Filter", advanced_filter_btn_event_cb);
+    _advanced_filter_label = lv_obj_get_child(_advanced_filter_button, 0);
+    _freeze_button = add_cell(row, "Freeze", freeze_btn_event_cb);
+    _freeze_label = lv_obj_get_child(_freeze_button, 0);
+
+    lv_obj_t *clear_button = make_button(side, "Clear", LV_PCT(100), btn_h);
+    lv_obj_add_event_cb(
+        clear_button, clear_btn_event_cb, LV_EVENT_CLICKED, this
+    );
+
+    // ---- Bottom bar: the whole transmit line ----
+    const int tx_h = 64;
+    lv_obj_t *bottom = make_box(parent, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_set_size(bottom, LV_PCT(100), tx_h);
+
+    createTxIdTextarea(bottom, 120, tx_h);
+
+    const char *format_names[] = {"STD", "EXT"};
+    for (int i = 0; i < 2; i++) {
+        _tx_format_buttons[i] = make_button(bottom, format_names[i], 68, tx_h - 6);
+        lv_obj_add_event_cb(
+            _tx_format_buttons[i],
+            frame_format_btn_event_cb,
+            LV_EVENT_CLICKED,
+            this
+        );
+    }
+    const char *type_names[] = {"DATA", "RTR"};
+    for (int i = 0; i < 2; i++) {
+        _tx_type_buttons[i] = make_button(
+            bottom, type_names[i], i == 0 ? 80 : 68, tx_h - 6
+        );
+        lv_obj_add_event_cb(
+            _tx_type_buttons[i],
+            frame_type_btn_event_cb,
+            LV_EVENT_CLICKED,
+            this
+        );
+    }
+
+    createDlcBox(bottom, 84, tx_h - 6);
+    createTxDataTextarea(bottom, tx_h);
+
+    _send_button = make_button(bottom, "Send", 110, tx_h, true);
+    lv_obj_add_event_cb(
+        _send_button, send_btn_event_cb, LV_EVENT_CLICKED, this
+    );
+}
+
 void CanTool::createFilterOverlay(lv_obj_t *parent)
 {
     _filter_overlay = lv_obj_create(parent);
@@ -998,8 +1238,13 @@ void CanTool::createFilterOverlay(lv_obj_t *parent)
     lv_obj_remove_flag(_filter_overlay, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *panel = lv_obj_create(_filter_overlay);
-    lv_obj_set_size(panel, std::min(_content_w, 620), 430);
-    lv_obj_align(panel, LV_ALIGN_TOP_MID, 0, 24);
+    if (_landscape) {
+        // Both fields on one line keeps the whole panel above the keyboard.
+        lv_obj_set_size(panel, std::min(_content_w, 760), LV_SIZE_CONTENT);
+    } else {
+        lv_obj_set_size(panel, std::min(_content_w, 620), 430);
+    }
+    lv_obj_align(panel, LV_ALIGN_TOP_MID, 0, _landscape ? _root_pad : 24);
     style_card(panel, 22);
     lv_obj_set_style_pad_all(panel, 24, 0);
     lv_obj_set_style_pad_row(panel, 14, 0);
@@ -1021,9 +1266,20 @@ void CanTool::createFilterOverlay(lv_obj_t *parent)
         close_btn, filter_close_btn_event_cb, LV_EVENT_CLICKED, this
     );
 
+    lv_obj_t *fields = panel;
+    if (_landscape) {
+        fields = make_box(panel, LV_FLEX_FLOW_ROW, 20);
+        lv_obj_set_size(fields, LV_PCT(100), 70);
+    }
+
     auto create_filter_field = [&](const char *name, const char *placeholder) {
-        lv_obj_t *row = lv_obj_create(panel);
-        lv_obj_set_size(row, LV_PCT(100), 70);
+        lv_obj_t *row = lv_obj_create(fields);
+        if (_landscape) {
+            lv_obj_set_size(row, 0, 70);
+            lv_obj_set_flex_grow(row, 1);
+        } else {
+            lv_obj_set_size(row, LV_PCT(100), 70);
+        }
         style_transparent(row);
         lv_obj_set_style_pad_column(row, 12, 0);
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
@@ -1036,7 +1292,7 @@ void CanTool::createFilterOverlay(lv_obj_t *parent)
         lv_obj_t *name_label = make_label(
             row, name, &lv_font_montserrat_22, COLOR_TEXT_MUTED
         );
-        lv_obj_set_width(name_label, 120);
+        lv_obj_set_width(name_label, _landscape ? 90 : 120);
 
         lv_obj_t *textarea = lv_textarea_create(row);
         lv_obj_set_width(textarea, 0);
@@ -1161,22 +1417,23 @@ void CanTool::createSettingsOverlay(lv_obj_t *parent)
     make_label(
         pin_info, "Fixed board routing", &lv_font_montserrat_20, COLOR_TEXT_MUTED
     );
+    const CanToolPins pins = can_tool_get_pins();
     char pin_text[48];
-    const char *tx_text = CAN_TOOL_TX_GPIO == GPIO_NUM_NC ? "NC" : nullptr;
-    const char *rx_text = CAN_TOOL_RX_GPIO == GPIO_NUM_NC ? "NC" : nullptr;
+    const char *tx_text = pins.tx == GPIO_NUM_NC ? "NC" : nullptr;
+    const char *rx_text = pins.rx == GPIO_NUM_NC ? "NC" : nullptr;
     char tx_gpio_text[12];
     char rx_gpio_text[12];
     if (tx_text == nullptr) {
         snprintf(
             tx_gpio_text, sizeof(tx_gpio_text), "GPIO%d",
-            static_cast<int>(CAN_TOOL_TX_GPIO)
+            static_cast<int>(pins.tx)
         );
         tx_text = tx_gpio_text;
     }
     if (rx_text == nullptr) {
         snprintf(
             rx_gpio_text, sizeof(rx_gpio_text), "GPIO%d",
-            static_cast<int>(CAN_TOOL_RX_GPIO)
+            static_cast<int>(pins.rx)
         );
         rx_text = rx_gpio_text;
     }
@@ -1202,7 +1459,11 @@ void CanTool::createKeyboard()
         _keyboard, LV_KEYBOARD_MODE_USER_1, hex_kb_map, hex_kb_ctrl
     );
     lv_keyboard_set_mode(_keyboard, LV_KEYBOARD_MODE_USER_1);
-    lv_obj_set_size(_keyboard, LV_PCT(100), LV_PCT(38));
+    if (_landscape) {
+        lv_obj_set_size(_keyboard, LV_PCT(100), _keyboard_h);
+    } else {
+        lv_obj_set_size(_keyboard, LV_PCT(100), LV_PCT(38));
+    }
     lv_obj_set_style_bg_color(_keyboard, lv_color_hex(COLOR_CARD), 0);
     lv_obj_set_style_border_color(_keyboard, lv_color_hex(COLOR_BORDER), 0);
     lv_obj_set_style_border_width(_keyboard, 1, 0);
@@ -1494,8 +1755,6 @@ bool CanTool::restartService()
         err = _service.stop();
     } else {
         err = _service.start(
-            CAN_TOOL_TX_GPIO,
-            CAN_TOOL_RX_GPIO,
             _config.bitrate,
             _config.mode == CanOperatingMode::ListenOnly
         );
@@ -1518,8 +1777,6 @@ bool CanTool::commitConfig(
         esp_err_t err = ESP_OK;
         if (can_tool_pins_ready()) {
             err = _service.start(
-                CAN_TOOL_TX_GPIO,
-                CAN_TOOL_RX_GPIO,
                 config.bitrate,
                 config.mode == CanOperatingMode::ListenOnly
             );
@@ -1530,8 +1787,6 @@ bool CanTool::commitConfig(
             bool restored = !can_tool_pins_ready();
             if (can_tool_pins_ready()) {
                 restored = _service.start(
-                    CAN_TOOL_TX_GPIO,
-                    CAN_TOOL_RX_GPIO,
                     previous.bitrate,
                     previous.mode == CanOperatingMode::ListenOnly
                 ) == ESP_OK;
@@ -1801,6 +2056,27 @@ void CanTool::hideKeyboard()
     }
     lv_keyboard_set_textarea(_keyboard, nullptr);
     lv_obj_add_flag(_keyboard, LV_OBJ_FLAG_HIDDEN);
+    setKeyboardLayout(false);
+}
+
+// Landscape only: shrink the layout above the keyboard so the transmit line
+// stays visible; the top bar gives its height to the frame table meanwhile.
+void CanTool::setKeyboardLayout(bool keyboard_visible)
+{
+    if (!_landscape || _root == nullptr) {
+        return;
+    }
+    if (_top_bar != nullptr) {
+        if (keyboard_visible) {
+            lv_obj_add_flag(_top_bar, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_remove_flag(_top_bar, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    const int full_h = _layout_h - 2 * _root_pad;
+    lv_obj_set_height(
+        _root, keyboard_visible ? (full_h - _keyboard_h + _root_pad - 8) : full_h
+    );
 }
 
 void CanTool::settings_btn_event_cb(lv_event_t *e)
@@ -2004,7 +2280,9 @@ void CanTool::tx_textarea_event_cb(lv_event_t *e)
     const lv_event_code_t code = lv_event_get_code(e);
     lv_obj_t *target = static_cast<lv_obj_t *>(lv_event_get_target(e));
 
-    if (code == LV_EVENT_FOCUSED) {
+    // CLICKED re-opens the keyboard on a textarea that is still focused;
+    // CANCEL is the keyboard's own close key.
+    if (code == LV_EVENT_FOCUSED || code == LV_EVENT_CLICKED) {
         if (self->_keyboard == nullptr) {
             self->createKeyboard();
         }
@@ -2013,7 +2291,12 @@ void CanTool::tx_textarea_event_cb(lv_event_t *e)
         lv_obj_remove_flag(self->_keyboard, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_foreground(self->_keyboard);
         lv_obj_align(self->_keyboard, LV_ALIGN_BOTTOM_MID, 0, 0);
-    } else if (code == LV_EVENT_DEFOCUSED || code == LV_EVENT_READY) {
+        // The filter popup sits above the keyboard on its own.
+        self->setKeyboardLayout(
+            target == self->_tx_id_textarea || target == self->_tx_data_textarea
+        );
+    } else if (code == LV_EVENT_DEFOCUSED || code == LV_EVENT_READY ||
+               code == LV_EVENT_CANCEL) {
         self->hideKeyboard();
     } else if (code == LV_EVENT_VALUE_CHANGED &&
                target == self->_tx_data_textarea) {
@@ -2163,5 +2446,11 @@ bool CanTool::cleanResource(void)
     _status_poll_divider = 0;
     return true;
 }
+
+// The app is a singleton owned by itself; the registry must not delete it.
+ESP_UTILS_REGISTER_PLUGIN_WITH_CONSTRUCTOR(systems::base::App, CanTool, APP_NAME, []()
+{
+    return std::shared_ptr<CanTool>(CanTool::requestInstance(), [](CanTool *) {});
+})
 
 } // namespace esp_brookesia::apps

@@ -34,6 +34,11 @@ private:
     void createRxSection(lv_obj_t *parent);
     void createTxSection(lv_obj_t *parent);
     void createKeyboard();
+    void createLandscapeUi(lv_obj_t *parent);
+    void createRxTerminal(lv_obj_t *parent);
+    void createAutoScrollCheckbox(lv_obj_t *parent);
+    void createTxTextarea(lv_obj_t *parent, int height);
+    void setKeyboardVisible(bool visible);
     void loadConfigToWidgets();
     void applyConfig();
     bool commitConfig(const UartToolConfig &config);
@@ -67,12 +72,17 @@ private:
     int _row_h = 0;
     bool _compact_layout = false;
     bool _narrow_layout = false;
+    bool _landscape = false;
+    int _root_pad = 0;
+    int _keyboard_h = 0;
     int _layout_w = 0;
     int _layout_h = 0;
     bool _layout_update_pending = false;
+    bool _ui_paused = false;
 
     lv_obj_t *_screen = nullptr;
     lv_obj_t *_root = nullptr;
+    lv_obj_t *_top_bar = nullptr;   // landscape only, hidden while the keyboard is up
     lv_obj_t *_status_dot = nullptr;
     lv_obj_t *_status_label = nullptr;
     lv_obj_t *_serial_mode_buttons[3] = {};

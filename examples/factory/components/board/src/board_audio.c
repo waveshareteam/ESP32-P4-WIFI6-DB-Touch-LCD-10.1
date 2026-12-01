@@ -63,7 +63,12 @@ esp_err_t board_player_init(void)
         .clk_set_fn = board_codec_set_fs,
         .priority = 5
     };
-    ESP_RETURN_ON_ERROR(audio_player_new(config), TAG, "audio_player_init failed");
+    esp_err_t ret = audio_player_new(config);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "audio_player_init failed: %s", esp_err_to_name(ret));
+        (void)board_codec_output_stop();
+        return ret;
+    }
     audio_player_callback_register(audio_callback, NULL);
 
     _is_player_init = true;
@@ -73,9 +78,13 @@ esp_err_t board_player_init(void)
 
 esp_err_t board_player_del(void)
 {
+    if (!_is_player_init) {
+        return ESP_OK;
+    }
     esp_err_t ret = audio_player_delete();
     ESP_RETURN_ON_ERROR(ret, TAG, "Delete audio player failed");
     _is_player_init = false;
+    audio_file_path[0] = '\0';
     ESP_RETURN_ON_ERROR(board_codec_output_stop(), TAG, "Stop playback codec failed");
 
     return ESP_OK;

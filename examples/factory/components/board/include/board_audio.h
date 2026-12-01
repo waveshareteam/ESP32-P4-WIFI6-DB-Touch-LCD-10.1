@@ -26,11 +26,11 @@ extern "C" {
 /* ES8389 microphone PGA gain, in dB (0 to 36.5). */
 #define CODEC_DEFAULT_ADC_VOLUME            (30.0)
 #define CODEC_DEFAULT_CHANNEL               (2)
-#define CODEC_VOICE_INPUT_CHANNELS          (2)
+#define CODEC_VOICE_INPUT_CHANNELS          (4)
 #define CODEC_DEFAULT_VOLUME                (80)
-/* ES8389 ADCL (MIC1, left) and ADCR (MIC2, right) map to capture slots 0 and 1. */
+/* ES8389 TDM capture slots: MIC1, DAC reference, MIC2, unused. */
 #define BOARD_MIC1_CHANNEL_INDEX            (0)
-#define BOARD_MIC2_CHANNEL_INDEX            (1)
+#define BOARD_MIC2_CHANNEL_INDEX            (2)
 #define BOARD_MIC_MAX_NUM                    (2)
 
 /** Microphone wiring of the selected board. */
@@ -40,7 +40,7 @@ typedef struct {
     char     mic_label[BOARD_MIC_MAX_NUM][3];       /*!< Label of each microphone, such as "FL" */
     uint16_t mic_mask;                              /*!< Physical microphone input mask of the microphones */
     int8_t   echo_ref_channel_index;                /*!< Frame sample index of the AEC reference, -1 if none */
-    uint16_t echo_ref_mask;                         /*!< Physical microphone input mask of the AEC reference */
+    uint16_t echo_ref_mask;                         /*!< Capture slot mask of the AEC reference */
 } board_mic_layout_t;
 
 /**
@@ -134,10 +134,10 @@ esp_err_t board_codec_dev_resume(void);
 esp_err_t board_codec_set_fs(uint32_t rate, uint32_t bits_cfg, i2s_slot_mode_t ch);
 
 /**
- * @brief Configure ES8389 full-duplex voice audio over I2S STD.
+ * @brief Configure ES8389 full-duplex voice audio with STD output and TDM input.
  *
- * Capture returns stereo frames; the left and right microphones use BOARD_MIC1_CHANNEL_INDEX and
- * BOARD_MIC2_CHANNEL_INDEX. The board has no configured hardware echo reference.
+ * Capture returns four-slot frames. Use board_audio_get_mic_layout()
+ * to locate the microphones and DAC reference.
  *
  * @param rate Shared physical sample rate
  * @param bits_cfg Bits per sample

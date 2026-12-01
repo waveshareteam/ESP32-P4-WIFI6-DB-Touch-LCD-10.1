@@ -12,15 +12,15 @@ idf_component_register(
     SRCS ${SRCS_C} ${SRCS_CPP}
     INCLUDE_DIRS "."
     REQUIRES
-        brookesia_core
         board
-        driver
-        esp_hosted
+        brookesia_core
+        esp_driver_i2c
+        esp_lvgl_adapter
         esp_wifi
-        esp_wifi_remote
-        lwip
     PRIV_REQUIRES
         esp_app_format
+        esp_hosted
+        lwip
     WHOLE_ARCHIVE
 )
 

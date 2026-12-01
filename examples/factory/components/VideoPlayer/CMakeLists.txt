@@ -12,17 +12,16 @@ idf_component_register(
     SRCS ${SRCS_C} ${SRCS_CPP}
     INCLUDE_DIRS "."
     REQUIRES
-        brookesia_core
-        esp_extractor
         board
-        driver
+        brookesia_core
         esp_driver_jpeg
         esp_driver_ppa
+        esp_extractor
         esp_lcd
         esp_lcd_touch
-        esp_lvgl_adapter
         esp_new_jpeg
     PRIV_REQUIRES
+        esp_lvgl_adapter
         esp_mm
         esp_timer
     WHOLE_ARCHIVE
