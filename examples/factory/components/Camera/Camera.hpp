@@ -44,7 +44,8 @@ namespace esp_brookesia::apps
         // controller can only join that group from the same core, so every stream starts here.
         static constexpr BaseType_t CAMERA_STREAM_CORE = 0;
         static constexpr int SWIPE_EXIT_THRESHOLD = 180;
-        static constexpr int TOUCH_LOCK_TIMEOUT_MS = 10;
+        static constexpr int PREVIEW_DQBUF_TIMEOUT_MS = 1000;
+        static constexpr int PREVIEW_STOP_TIMEOUT_MS = 2000;
         // A still capture starts a fresh stream; drop frames until the ISP auto exposure settles.
         static constexpr int CAPTURE_WARMUP_MS = 1000;
         static constexpr int CAPTURE_WARMUP_MIN_FRAMES = 5;
@@ -97,6 +98,7 @@ namespace esp_brookesia::apps
         esp_err_t initVideoDriver();
         esp_err_t openVideoDevice();
         esp_err_t setupCameraBuffers();
+        esp_err_t ensurePpaClient();
         esp_err_t startDummyPreview();
         void stopDummyPreview();
         void releaseCameraBuffers();

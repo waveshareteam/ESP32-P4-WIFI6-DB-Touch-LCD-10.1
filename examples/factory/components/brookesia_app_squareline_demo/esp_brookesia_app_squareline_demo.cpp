@@ -46,8 +46,17 @@ bool SquarelineDemo::run(void)
 {
     ESP_UTILS_LOGD("Run");
 
+    // Preserve the system/launcher theme so SquareLine's simple theme does not
+    // leak onto other apps after initialization.
+    lv_display_t *disp = lv_display_get_default();
+    lv_theme_t *prev_theme = (disp != nullptr) ? lv_display_get_theme(disp) : nullptr;
+
     // Create all UI resources here
     phone_app_squareline_ui_init();
+
+    if (disp != nullptr && prev_theme != nullptr) {
+        lv_display_set_theme(disp, prev_theme);
+    }
 
     return true;
 }
@@ -107,14 +116,30 @@ bool SquarelineDemo::back(void)
 //     return true;
 // }
 
-// bool SquarelineDemo::cleanResource()
-// {
-//     ESP_UTILS_LOGD("Clean resource");
+bool SquarelineDemo::cleanResource()
+{
+    ESP_UTILS_LOGD("Clean resource");
 
-//     /* Do some cleanup here if needed */
+    // Cancel any pending lv_scr_load_anim() transitions (e.g. splash -> clock
+    // 1400 ms delay) before brookesia deletes the screens.
+    lv_obj_t **screens[] = {
+        &ui_screen_splash,
+        &ui_screen_clock,
+        &ui_screen_call,
+        &ui_screen_chat,
+        &ui_screen_music_player,
+        &ui_screen_weather,
+        &ui_screen_alarm,
+    };
+    for (lv_obj_t **scr : screens) {
+        if (*scr != nullptr) {
+            lv_anim_delete(*scr, nullptr);
+            *scr = nullptr;
+        }
+    }
 
-//     return true;
-// }
+    return true;
+}
 
 extern "C" {
 

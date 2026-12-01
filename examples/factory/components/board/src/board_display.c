@@ -102,8 +102,8 @@ static lv_display_t *board_display_lvgl_init(void)
     ESP_RETURN_ON_FALSE(strcmp(lcd_cfg->sub_type, ESP_BOARD_DEVICE_LCD_SUB_TYPE_DSI) == 0, NULL, TAG,
                         "Unsupported LCD sub_type: %s", lcd_cfg->sub_type);
 
-    // Show the panel in its native orientation; no rotation is applied.
-    s_rotation = ESP_LV_ADAPTER_ROTATE_0;
+    // Rotate the panel 90 degrees clockwise (800x1280 -> 1280x800 landscape).
+    s_rotation = ESP_LV_ADAPTER_ROTATE_90;
 
     esp_lv_adapter_config_t adapter_cfg = ESP_LV_ADAPTER_DEFAULT_CONFIG();
     // Keep LVGL on core 1 with a larger PSRAM-backed stack; high-resolution UI and
@@ -178,8 +178,11 @@ lv_display_t *board_display_start(void)
      * Keep the reference for good so later devices do not tear the bus down.
      */
     if (!s_i2c_master) {
-        ESP_RETURN_ON_FALSE(esp_board_periph_ref_handle(ESP_BOARD_PERIPH_NAME_I2C_MASTER, &s_i2c_master) == ESP_OK,
-                            NULL, TAG, "Initialize i2c_master failed");
+        if (esp_board_periph_ref_handle(ESP_BOARD_PERIPH_NAME_I2C_MASTER, &s_i2c_master) != ESP_OK) {
+            ESP_LOGE(TAG, "Initialize i2c_master failed");
+            esp_board_manager_deinit_device_by_name(ESP_BOARD_DEVICE_NAME_DISPLAY_LCD);
+            return NULL;
+        }
     }
 
     if (esp_board_manager_init_device_by_name(ESP_BOARD_DEVICE_NAME_LCD_TOUCH) != ESP_OK) {

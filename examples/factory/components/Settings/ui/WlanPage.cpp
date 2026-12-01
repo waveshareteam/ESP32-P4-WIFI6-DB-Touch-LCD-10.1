@@ -4,7 +4,6 @@
 
 #define ESP_UTILS_LOG_TAG "BS:WlanPage"
 #include "esp_lib_utils.h"
-#include "esp_wifi.h"
 
 #include <algorithm>
 #include <string.h>
@@ -103,6 +102,13 @@ namespace esp_brookesia::apps
         }
 
         subscribeEvents();
+        pending_events.store(0);
+        {
+            std::lock_guard<std::mutex> lock(shared_mutex);
+            scan_records.clear();
+            scan_error = ESP_OK;
+            disconnected_ssid[0] = '\0';
+        }
         createUi();
 
         ui_timer = lv_timer_create(ui_timer_cb, UI_POLL_PERIOD_MS, this);
@@ -142,8 +148,18 @@ namespace esp_brookesia::apps
         }
 
         destroyUi();
+        pending_events.store(0);
+        {
+            std::lock_guard<std::mutex> lock(shared_mutex);
+            scan_records.clear();
+            scan_error = ESP_OK;
+            disconnected_ssid[0] = '\0';
+        }
         memset(wifi_pwd, 0, sizeof(wifi_pwd));
+        memset(connecting_ssid, 0, sizeof(connecting_ssid));
         memset(&previous_profile, 0, sizeof(previous_profile));
+        ignore_next_disconnect = false;
+        restore_profile_on_fail = false;
         ui_state = UiState::Off;
         scan_deferred = false;
         return true;
@@ -172,18 +188,19 @@ namespace esp_brookesia::apps
 
         page_root = settings_ui::create_page(lv_scr_act(), Settings::requestInstance()->getContentTopInset());
         lv_obj_t *back_btn = settings_ui::create_header(page_root, "WLAN", [](lv_event_t *e) {
-            (void)e;
             lv_async_call([](void *param) {
-                (void)param;
-                Settings::requestInstance()->showRootPage();
-            }, nullptr);
-        });
+                auto *page = static_cast<WlanPage *>(param);
+                if (page != nullptr && page->page_root != nullptr) {
+                    Settings::requestInstance()->showRootPage();
+                }
+            }, lv_event_get_user_data(e));
+        }, this);
 
         lv_obj_t *header = (back_btn != nullptr) ? lv_obj_get_parent(back_btn) : nullptr;
         if (header != nullptr) {
             refresh_btn = lv_button_create(header);
             lv_obj_set_size(refresh_btn, settings_ui::HEADER_BUTTON_SIZE, settings_ui::HEADER_BUTTON_SIZE);
-            lv_obj_align(refresh_btn, LV_ALIGN_RIGHT_MID, -settings_ui::header_button_inset(page_root), 0);
+            lv_obj_align(refresh_btn, LV_ALIGN_RIGHT_MID, -settings_ui::HEADER_BUTTON_EDGE_MARGIN, 0);
             lv_obj_set_style_radius(refresh_btn, 8, LV_PART_MAIN);
             lv_obj_set_style_border_width(refresh_btn, 0, LV_PART_MAIN);
             lv_obj_set_style_shadow_width(refresh_btn, 0, LV_PART_MAIN);
@@ -702,7 +719,7 @@ namespace esp_brookesia::apps
             }
             if (abort_attempt) {
                 // The driver may still be trying the old credentials.
-                (void)esp_wifi_disconnect();
+                (void)board_wifi_disconnect();
             }
             // Let the selector fall back to other saved networks.
             esp_err_t ret = board_wifi_service_request_reeval();
@@ -740,7 +757,7 @@ namespace esp_brookesia::apps
         }
         ESP_UTILS_LOGI("Forget SSID: %s", current_ssid);
         // The selector re-evaluates the remaining profiles after the disconnect event.
-        (void)esp_wifi_disconnect();
+        (void)board_wifi_disconnect();
     }
 
     void WlanPage::applyScanRecords()

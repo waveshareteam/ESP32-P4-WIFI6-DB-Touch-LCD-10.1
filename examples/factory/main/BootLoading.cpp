@@ -134,7 +134,7 @@ void BootLoadingUi::showError(esp_err_t err, const char *device)
     }
     char error_line[80] = "";
     if (err != ESP_OK) {
-        snprintf(error_line, sizeof(error_line), "\nError: %s (0x%x)", board_diag_err_to_name(err), static_cast<unsigned>(err));
+        snprintf(error_line, sizeof(error_line), "\nError: %s (0x%x)", esp_err_to_name(err), static_cast<unsigned>(err));
     }
     char message[224];
     snprintf(message, sizeof(message), "%.*s failed%s%s\nPlease restart the device.",

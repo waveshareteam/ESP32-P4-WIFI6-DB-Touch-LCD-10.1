@@ -6,13 +6,13 @@
 
 #include <algorithm>
 #include <cstring>
+#include <exception>
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "board_peripherals.h"
 #include "uart_tool_service.hpp"
 
-#define UART_PORT           UART_NUM_1
-#define UART_RX_BUF_SIZE    4096
 #define RX_CHUNK_SIZE       256
 #define RX_THREAD_STACK     4096
 #define TX_THREAD_STACK     4096
@@ -58,49 +58,34 @@ bool UartToolService::start(const UartToolConfig &config)
         _tx_queued_bytes = 0;
     }
 
-    uart_config_t uart_config = {};
-    uart_config.baud_rate = config.baud;
-    uart_config.data_bits = config.data_bits;
-    uart_config.parity = config.parity;
-    uart_config.stop_bits = config.stop_bits;
-    uart_config.flow_ctrl = UART_HW_FLOWCTRL_DISABLE;
-    uart_config.source_clk = UART_SCLK_DEFAULT;
-
-    esp_err_t err = uart_driver_install(UART_PORT, UART_RX_BUF_SIZE, 0, 0, nullptr, 0);
-    if (err != ESP_OK) {
-        ESP_UTILS_LOGE("uart_driver_install failed: %s", esp_err_to_name(err));
+    // The board layer owns UART driver install, pins and mode via esp_board_manager.
+    uart_port_t uart_num = UART_NUM_MAX;
+    esp_err_t err = (config.mode == UartToolMode::Rs485)
+                        ? board_uart_485_init(&uart_num)
+                        : board_uart_232_init(&uart_num);
+    if (err != ESP_OK || uart_num >= UART_NUM_MAX) {
+        ESP_UTILS_LOGE("Init %s failed: %s", uart_tool_mode_name(config.mode), esp_err_to_name(err));
         heap_caps_free(_ring);
         _ring = nullptr;
         return false;
     }
+    _mode = config.mode;
+    _uart_num = uart_num;
     _driver_installed = true;
     _pins = pins;
 
-    err = uart_param_config(UART_PORT, &uart_config);
-    if (err == ESP_OK) {
-        err = uart_set_pin(
-            UART_PORT,
-            static_cast<int>(pins.tx),
-            static_cast<int>(pins.rx),
-            static_cast<int>(pins.direction),
-            UART_PIN_NO_CHANGE
-        );
-    }
-    if (err == ESP_OK) {
-        const uart_mode_t uart_mode = (config.mode == UartToolMode::Rs485) ?
-                                      UART_MODE_RS485_HALF_DUPLEX :
-                                      UART_MODE_UART;
-        err = uart_set_mode(UART_PORT, uart_mode);
-    }
+    err = board_uart_configure(_uart_num, config.baud, config.data_bits, config.parity, config.stop_bits);
     if (err != ESP_OK) {
-        ESP_UTILS_LOGE("uart config/set_pin/set_mode failed: %s", esp_err_to_name(err));
-        const esp_err_t cleanup_err = uart_driver_delete(UART_PORT);
+        ESP_UTILS_LOGE("UART format setup failed: %s", esp_err_to_name(err));
+        const esp_err_t cleanup_err = (_mode == UartToolMode::Rs485)
+                                          ? board_uart_485_deinit()
+                                          : board_uart_232_deinit();
         if (cleanup_err == ESP_OK) {
             _driver_installed = false;
             releasePins();
         } else {
-            ESP_UTILS_LOGE("Delete UART driver after configuration failure failed: %s",
-                           esp_err_to_name(cleanup_err));
+            ESP_UTILS_LOGE("Deinit %s after configuration failure failed: %s",
+                           uart_tool_mode_name(_mode), esp_err_to_name(cleanup_err));
         }
         heap_caps_free(_ring);
         _ring = nullptr;
@@ -108,23 +93,45 @@ bool UartToolService::start(const UartToolConfig &config)
     }
 
     _exit = false;
-    {
-        esp_utils::thread_config_guard thread_config({
-            .name = "uart_tool_rx",
-            .stack_size = RX_THREAD_STACK,
-        });
-        _rx_thread = boost::thread([this]() {
-            rxThreadLoop();
-        });
-    }
-    {
-        esp_utils::thread_config_guard thread_config({
-            .name = "uart_tool_tx",
-            .stack_size = TX_THREAD_STACK,
-        });
-        _tx_thread = boost::thread([this]() {
-            txThreadLoop();
-        });
+    try {
+        {
+            esp_utils::thread_config_guard thread_config({
+                .name = "uart_tool_rx",
+                .stack_size = RX_THREAD_STACK,
+            });
+            _rx_thread = boost::thread([this]() {
+                rxThreadLoop();
+            });
+        }
+        {
+            esp_utils::thread_config_guard thread_config({
+                .name = "uart_tool_tx",
+                .stack_size = TX_THREAD_STACK,
+            });
+            _tx_thread = boost::thread([this]() {
+                txThreadLoop();
+            });
+        }
+    } catch (const std::exception &error) {
+        ESP_UTILS_LOGE("Start UART threads failed: %s", error.what());
+        _exit = true;
+        _tx_cv.notify_all();
+        if (_rx_thread.joinable()) {
+            _rx_thread.join();
+        }
+        if (_tx_thread.joinable()) {
+            _tx_thread.join();
+        }
+        const esp_err_t cleanup_err = (_mode == UartToolMode::Rs485)
+                                          ? board_uart_485_deinit()
+                                          : board_uart_232_deinit();
+        if (cleanup_err == ESP_OK) {
+            _driver_installed = false;
+            releasePins();
+        }
+        heap_caps_free(_ring);
+        _ring = nullptr;
+        return false;
     }
 
     _running = true;
@@ -153,7 +160,10 @@ void UartToolService::stop()
         _tx_thread.join();
     }
     if (_driver_installed) {
-        const esp_err_t delete_err = uart_driver_delete(UART_PORT);
+        uart_wait_tx_done(_uart_num, pdMS_TO_TICKS(200));
+        const esp_err_t delete_err = (_mode == UartToolMode::Rs485)
+                                         ? board_uart_485_deinit()
+                                         : board_uart_232_deinit();
         if (delete_err == ESP_OK) {
             _driver_installed = false;
             releasePins();
@@ -211,7 +221,7 @@ void UartToolService::rxThreadLoop()
     bool read_error_logged = false;
     while (!_exit) {
         const int bytes_read = uart_read_bytes(
-            UART_PORT, chunk, sizeof(chunk), pdMS_TO_TICKS(UART_TOOL_RX_READ_TIMEOUT_MS)
+            _uart_num, chunk, sizeof(chunk), pdMS_TO_TICKS(UART_TOOL_RX_READ_TIMEOUT_MS)
         );
         if (bytes_read < 0) {
             if (!read_error_logged) {
@@ -249,7 +259,7 @@ void UartToolService::txThreadLoop()
         while ((offset < data.size()) && !_exit) {
             const size_t remaining = data.size() - offset;
             const int written = uart_tx_chars(
-                UART_PORT,
+                _uart_num,
                 reinterpret_cast<const char *>(data.data() + offset),
                 static_cast<uint32_t>(remaining)
             );

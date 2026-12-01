@@ -20,32 +20,32 @@ idf_component_register(
     INCLUDE_DIRS "."
     REQUIRES
         brookesia_core
-        board
         esp-sr
-        esp_audio_codec
         esp_audio_effects
         esp_event
-        esp_netif
+        esp_http_client
+        esp_lvgl_adapter
         esp_xiaozhi
-        nvs_flash
-        xiaozhi-fonts
     PRIV_REQUIRES
         app_update
+        board
+        Camera
         cjson
         efuse
         esp_app_format
-        esp_http_client
+        esp_audio_codec
         esp_hw_support
+        esp_netif
+        esp_new_jpeg
         esp_partition
         esp_timer
         esp_websocket_client
-        esp_wifi
-        esp_wifi_remote
-        Camera
-        Settings
         mbedtls
         mcp-c-sdk
+        nvs_flash
+        Settings
         spi_flash
+        xiaozhi-fonts
     WHOLE_ARCHIVE
 )
 

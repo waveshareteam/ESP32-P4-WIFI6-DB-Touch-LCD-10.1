@@ -144,7 +144,7 @@ protected:
      * @return true if successful, otherwise false
      *
      */
-    // bool cleanResource(void) override;
+    bool cleanResource(void) override;
 
 private:
     static SquarelineDemo *_instance; // Singleton instance

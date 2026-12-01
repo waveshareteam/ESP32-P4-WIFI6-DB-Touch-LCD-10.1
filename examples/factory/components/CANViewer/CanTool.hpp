@@ -38,6 +38,12 @@ private:
     void createFilterOverlay(lv_obj_t *parent);
     void createSettingsOverlay(lv_obj_t *parent);
     void createKeyboard();
+    void createLandscapeUi(lv_obj_t *parent);
+    void createFrameTable(lv_obj_t *card, int table_w);
+    void createTxIdTextarea(lv_obj_t *parent, int width, int height);
+    void createTxDataTextarea(lv_obj_t *parent, int height);
+    void createDlcBox(lv_obj_t *parent, int width, int height);
+    void setKeyboardLayout(bool keyboard_visible);
     void loadConfigToWidgets();
     void applyConfig();
     void updateConfigWidgets();
@@ -84,6 +90,9 @@ private:
     int _layout_h = 0;
     bool _compact_layout = false;
     bool _narrow_layout = false;
+    bool _landscape = false;
+    int _root_pad = 0;
+    int _keyboard_h = 0;
     bool _layout_update_pending = false;
     bool _frames_frozen = false;
     bool _advanced_filter_enabled = false;
@@ -116,6 +125,7 @@ private:
 
     lv_obj_t *_screen = nullptr;
     lv_obj_t *_root = nullptr;
+    lv_obj_t *_top_bar = nullptr;   // landscape only, hidden while the keyboard is up
     lv_obj_t *_status_dot = nullptr;
     lv_obj_t *_status_label = nullptr;
     lv_obj_t *_operating_mode_buttons[2] = {};

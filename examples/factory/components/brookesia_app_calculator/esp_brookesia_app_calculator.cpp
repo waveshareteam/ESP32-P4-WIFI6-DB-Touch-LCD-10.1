@@ -3,6 +3,8 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+#include <climits>
+#include <cmath>
 #include <math.h>
 #include <vector>
 #include <unistd.h>
@@ -249,15 +251,17 @@ bool Calculator::close(void)
 bool Calculator::isStartZero(void)
 {
     const char *text = lv_label_get_text(formula_label);
+    if (text == nullptr) {
+        return false;
+    }
     int text_len = strlen(text);
 
     if ((text_len == 1) && (text[0] == '0')) {
         // LOG_I(TAG, "start 0");
         return true;
     }
-    if ((text[text_len - 1] == '0') &&
-            (text[text_len - 2] > '9') &&
-            (text[text_len - 2] < '0')) {
+    if ((text_len >= 2) && (text[text_len - 1] == '0') &&
+            ((text[text_len - 2] > '9') || (text[text_len - 2] < '0'))) {
         // LOG_I(TAG, "start 0");
         return true;
     }
@@ -268,9 +272,12 @@ bool Calculator::isStartZero(void)
 bool Calculator::isStartNum(void)
 {
     const char *text = lv_label_get_text(formula_label);
+    if (text == nullptr) {
+        return false;
+    }
     int text_len = strlen(text);
 
-    if ((text[text_len - 1] >= '0') && (text[text_len - 1] <= '9')) {
+    if (text_len > 0 && (text[text_len - 1] >= '0') && (text[text_len - 1] <= '9')) {
         // LOG_I(TAG, "start num");
         return true;
     }
@@ -281,9 +288,12 @@ bool Calculator::isStartNum(void)
 bool Calculator::isStartPercent(void)
 {
     const char *text = lv_label_get_text(formula_label);
+    if (text == nullptr) {
+        return false;
+    }
     int text_len = strlen(text);
 
-    if (text[text_len - 1] == '%') {
+    if (text_len > 0 && text[text_len - 1] == '%') {
         // LOG_I(TAG, "start %");
         return true;
     }
@@ -347,7 +357,7 @@ double Calculator::calculate(const char *input)
                 if (num != 0) {
                     stk.back() /= num;
                 } else {
-                    return 0;
+                    return NAN;
                 }
             }
             num = 0;
@@ -369,7 +379,7 @@ double Calculator::calculate(const char *input)
                 if (num != 0) {
                     stk.back() /= num;
                 } else {
-                    return 0;
+                    return NAN;
                 }
             }
             num = 0;
@@ -437,8 +447,8 @@ void Calculator::keyboard_event_cb(lv_event_t *e)
         case 11:
         case 15:
             // Need number or percent
-            if (app->isStartPercent() ||
-                    app->isStartNum()) {
+            if ((app->isStartPercent() || app->isStartNum()) &&
+                    app->formula_len < LABEL_FORMULA_LEN_MAX) {
                 // Firstly input "+, -"
                 if (((btn_id == 7) || (btn_id == 11)) &&
                         (app->isStartZero())) {
@@ -470,6 +480,9 @@ void Calculator::keyboard_event_cb(lv_event_t *e)
         case 13:
         case 14:
         case 16:
+            if (app->formula_len >= LABEL_FORMULA_LEN_MAX && !app->isStartZero()) {
+                break;
+            }
             // Remove First "0"
             if (app->isStartZero()) {
                 lv_label_cut_text(
@@ -479,7 +492,7 @@ void Calculator::keyboard_event_cb(lv_event_t *e)
                 );
             }
             // Except "%"
-            if (!app->isStartPercent()) {
+            if (!app->isStartPercent() && app->formula_len < LABEL_FORMULA_LEN_MAX) {
                 lv_label_ins_text(
                     app->formula_label,
                     app->formula_len++,
@@ -490,7 +503,8 @@ void Calculator::keyboard_event_cb(lv_event_t *e)
             break;
         // "."
         case 17:
-            if (app->isLegalDot() && app->isStartNum()) {
+            if (app->isLegalDot() && app->isStartNum() &&
+                    app->formula_len < LABEL_FORMULA_LEN_MAX) {
                 lv_label_ins_text(
                     app->formula_label,
                     app->formula_len++,
@@ -506,11 +520,15 @@ void Calculator::keyboard_event_cb(lv_event_t *e)
             lv_obj_set_style_text_font(app->formula_label, LABEL_FONT_BIG, 0);
 
             res_num = app->calculate(lv_label_get_text(app->formula_label));
-            if (int(res_num) == res_num) {
-                snprintf(res_str, sizeof(res_str) - 1, "%ld", long(res_num));
+            if (!std::isfinite(res_num)) {
+                snprintf(res_str, sizeof(res_str), "Error");
+            } else if (res_num >= static_cast<double>(LONG_MIN) &&
+                       res_num <= static_cast<double>(LONG_MAX) &&
+                       std::trunc(res_num) == res_num) {
+                snprintf(res_str, sizeof(res_str), "%ld", static_cast<long>(res_num));
             } else {
                 // Limit decimal places to fit small screens
-                snprintf(res_str, sizeof(res_str) - 1, "%.3f", res_num);
+                snprintf(res_str, sizeof(res_str), "%.3f", res_num);
                 // Remove trailing zeros
                 char *end = res_str + strlen(res_str) - 1;
                 while (end > res_str && *end == '0') {

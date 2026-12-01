@@ -106,6 +106,13 @@ extern "C" void app_main(void)
     ESP_UTILS_CHECK_NULL_EXIT(disp, "Start display failed");
     board_display_backlight_off();
 
+    if (board_rtc_sync_system_time() != ESP_OK) {
+        ESP_LOGW(ESP_UTILS_LOG_TAG, "Sync system time from RTC failed");
+    }
+    if (board_button_init() != ESP_OK) {
+        ESP_LOGW(ESP_UTILS_LOG_TAG, "BOOT button init failed");
+    }
+
     /* Configure GUI lock */
     LvLock::registerCallbacks([](int timeout_ms) {
         bool locked = board_display_lock(timeout_ms);
@@ -165,8 +172,8 @@ extern "C" void app_main(void)
     refresh_boot_loading(boot_loading, disp, "Mounting SPIFFS storage...", 20);
     err = board_spiffs_mount();
     if (err != ESP_OK) {
-        ESP_LOGE(ESP_UTILS_LOG_TAG, "SPIFFS mount failed: %s", board_diag_err_to_name(err));
-        boot_failure_guard.setError(err, board_diag_failed_device());
+        ESP_LOGE(ESP_UTILS_LOG_TAG, "SPIFFS mount failed: %s", esp_err_to_name(err));
+        boot_failure_guard.setError(err);
         return;
     }
     ESP_LOGI(ESP_UTILS_LOG_TAG, "SPIFFS mount successfully");
@@ -174,16 +181,16 @@ extern "C" void app_main(void)
     refresh_boot_loading(boot_loading, disp, "Starting audio codec...", 28);
     err = board_codec_init();
     if (err != ESP_OK) {
-        ESP_LOGE(ESP_UTILS_LOG_TAG, "Codec initialization failed: %s", board_diag_err_to_name(err));
-        boot_failure_guard.setError(err, board_diag_failed_device());
+        ESP_LOGE(ESP_UTILS_LOG_TAG, "Codec initialization failed: %s", esp_err_to_name(err));
+        boot_failure_guard.setError(err);
         return;
     }
 
     refresh_boot_loading(boot_loading, disp, "Setting audio volume...", 45);
     err = board_codec_volume_set(apps::settings_storage::loadVolume(), NULL);
     if (err != ESP_OK) {
-        ESP_LOGE(ESP_UTILS_LOG_TAG, "Codec volume setup failed: %s", board_diag_err_to_name(err));
-        boot_failure_guard.setError(err, board_diag_failed_device());
+        ESP_LOGE(ESP_UTILS_LOG_TAG, "Codec volume setup failed: %s", esp_err_to_name(err));
+        boot_failure_guard.setError(err);
         return;
     }
 
@@ -197,21 +204,8 @@ extern "C" void app_main(void)
     {
         // When operating on non-GUI tasks, should acquire a lock before operating on LVGL
         LvLockGuard gui_guard;
-        const int width = lv_disp_get_hor_res(disp);
-        const int height = lv_disp_get_ver_res(disp);
-        // Selected at compile time so only one stylesheet is linked in. The layout symbol
-        // comes from the DSI panel amend in esp32_p4_dsi_overlay and names the panel's native
-        // resolution, which board_display shows unrotated. Without an amend the board's own
-        // board_devices.yaml applies, and that is the 800x1280 JD9365.
-#if defined(CONFIG_BOARD_DISPLAY_LAYOUT_1024_600)
-        const auto *target_stylesheet = &ESP_BROOKESIA_PHONE_1024_600_DARK_STYLESHEET();
-#elif defined(CONFIG_BOARD_DISPLAY_LAYOUT_720_1280)
-        const auto *target_stylesheet = &ESP_BROOKESIA_PHONE_720_1280_DARK_STYLESHEET();
-#else
-        const auto *target_stylesheet = &ESP_BROOKESIA_PHONE_800_1280_DARK_STYLESHEET();
-#endif
+        const auto *target_stylesheet = &ESP_BROOKESIA_PHONE_1280_800_DARK_STYLESHEET();
 
-        ESP_LOGI(ESP_UTILS_LOG_TAG, "Display resolution: %dx%d; stylesheet: %s", width, height, target_stylesheet->core.name);
         ESP_UTILS_CHECK_FALSE_EXIT(phone->addStylesheet(*target_stylesheet), "Add display stylesheet failed");
         ESP_UTILS_CHECK_FALSE_EXIT(phone->activateStylesheet(*target_stylesheet), "Activate display stylesheet failed");
     }
@@ -292,6 +286,7 @@ extern "C" void app_main(void)
 
         /* Create a timer to update the clock */
         lv_timer_t *status_timer = lv_timer_create([](lv_timer_t *t) {
+            static StatusBar::WifiState last_wifi_state = static_cast<StatusBar::WifiState>(-1);
             time_t now;
             struct tm timeinfo;
             Phone *phone = (Phone *)t->user_data;
@@ -308,11 +303,13 @@ extern "C" void app_main(void)
 
             bool connected = is_wifi_connected();
             StatusBar::WifiState wifi_state = connected ? StatusBar::WifiState::SIGNAL_3 : StatusBar::WifiState::DISCONNECTED;
-
-            ESP_UTILS_CHECK_FALSE_EXIT(
-                phone->getDisplay().getStatusBar()->setWifiIconState(wifi_state),
-                "Refresh status bar failed"
-            );
+            if (wifi_state != last_wifi_state) {
+                ESP_UTILS_CHECK_FALSE_EXIT(
+                    phone->getDisplay().getStatusBar()->setWifiIconState(wifi_state),
+                    "Refresh status bar failed"
+                );
+                last_wifi_state = wifi_state;
+            }
         }, 1000, phone);
         ESP_UTILS_CHECK_NULL_EXIT(status_timer, "Create status timer failed");
 
@@ -353,11 +350,14 @@ extern "C" void app_main(void)
                 }
                 {
                     LvLockGuard gui_guard;
-                    ESP_UTILS_CHECK_FALSE_EXIT(
-                        phone->getDisplay().getRecentsScreen()->setMemoryLabel(
-                            internal_free / 1024, internal_total / 1024, external_free / 1024, external_total / 1024
-                        ), "Set memory label failed"
-                    );
+                    auto *recents = phone->getDisplay().getRecentsScreen();
+                    if ((recents != nullptr) && recents->checkVisible()) {
+                        ESP_UTILS_CHECK_FALSE_EXIT(
+                            recents->setMemoryLabel(
+                                internal_free / 1024, internal_total / 1024, external_free / 1024, external_total / 1024
+                            ), "Set memory label failed"
+                        );
+                    }
                 }
 
                 boost::this_thread::sleep_for(boost::chrono::seconds(5));

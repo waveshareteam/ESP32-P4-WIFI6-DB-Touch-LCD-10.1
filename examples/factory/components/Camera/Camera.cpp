@@ -150,14 +150,10 @@ static CoverCropConfig computeCoverCrop(uint32_t src_w, uint32_t src_h, uint32_t
 }
 
 // Plan the cover crop directly on the native panel. The camera is fixed to the panel, so the
-// frame orientation does not depend on the rotation LVGL applies to the UI. The sensor is
-// mounted upside down relative to the panel; a half turn keeps the crop axes unchanged.
+// frame orientation does not depend on the rotation LVGL applies to the UI.
 static CoverCropConfig computePanelCrop(uint32_t src_w, uint32_t src_h, const board_display_info_t &panel)
 {
-    CoverCropConfig crop = computeCoverCrop(src_w, src_h, panel.width, panel.height);
-    crop.rotation = static_cast<ppa_srm_rotation_angle_t>((static_cast<uint32_t>(crop.rotation) +
-                                                           static_cast<uint32_t>(PPA_SRM_ROTATION_ANGLE_180)) % 4);
-    return crop;
+    return computeCoverCrop(src_w, src_h, panel.width, panel.height);
 }
 
 Camera *Camera::_instance = nullptr;
@@ -226,8 +222,9 @@ bool Camera::back(void)
 bool Camera::close()
 {
     ESP_UTILS_LOGD("Close");
-    if (!requestStopPreview()) {
-        return false;
+    bool stopped = requestStopPreview();
+    if (!stopped) {
+        ESP_LOGE(ESP_UTILS_LOG_TAG, "Camera preview task did not stop before close");
     }
 
     destroyCloseRequestTimer();
@@ -238,7 +235,7 @@ bool Camera::close()
         _status_label = nullptr;
     }
     board_display_unlock();
-    return true;
+    return stopped;
 }
 
 bool Camera::init()
@@ -287,6 +284,14 @@ bool Camera::startPreview()
         return false;
     }
 
+    // Enable dummy draw on the GUI thread before spawning previewTask so
+    // close()/pause() waiting on _preview_exited cannot deadlock on the LVGL lock.
+    if (loadDisplayFormat() != ESP_OK || startDummyPreview() != ESP_OK) {
+        stopDummyPreview();
+        _camera_busy.store(false);
+        return false;
+    }
+
     _preview_exited.store(false);
     _preview_running = true;
     BaseType_t ret = xTaskCreatePinnedToCore(
@@ -299,6 +304,7 @@ bool Camera::startPreview()
                          CAMERA_STREAM_CORE);
 
     if (ret != pdPASS) {
+        stopDummyPreview();
         _camera_busy.store(false);
         _preview_running = false;
         _preview_exited.store(true);
@@ -329,12 +335,25 @@ void Camera::destroyCloseRequestTimer()
 
 bool Camera::requestStopPreview()
 {
-    // Called from LVGL callbacks: the worker needs the same lock while
-    // restoring dummy draw, so never wait here for it to exit.
     _preview_desired = false;
     _preview_restart_pending = false;
     _close_requested.store(false);
     _preview_running.store(false);
+
+    if (_preview_task_handle && xTaskGetCurrentTaskHandle() != _preview_task_handle) {
+        const TickType_t timeout = pdMS_TO_TICKS(PREVIEW_STOP_TIMEOUT_MS);
+        const TickType_t start = xTaskGetTickCount();
+        while (!_preview_exited.load() && (xTaskGetTickCount() - start) < timeout) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        if (!_preview_exited.load()) {
+            ESP_LOGE(ESP_UTILS_LOG_TAG, "Timed out waiting for camera preview task");
+            return false;
+        }
+        _preview_task_handle = nullptr;
+    }
+
+    stopDummyPreview();
     return true;
 }
 
@@ -394,6 +413,18 @@ esp_err_t Camera::openVideoDevice()
         ::close(_video_fd);
         _video_fd = -1;
         return ESP_FAIL;
+    }
+
+    // Lower the sensor AE target slightly below the driver default (0x50) to avoid slight overexposure.
+    struct v4l2_ext_control exposure_ctrl = {};
+    exposure_ctrl.id = V4L2_CID_EXPOSURE;
+    exposure_ctrl.value = 0x44;
+    struct v4l2_ext_controls exposure_ctrls = {};
+    exposure_ctrls.ctrl_class = V4L2_CID_CAMERA_CLASS;
+    exposure_ctrls.count = 1;
+    exposure_ctrls.controls = &exposure_ctrl;
+    if (ioctl(_video_fd, VIDIOC_S_EXT_CTRLS, &exposure_ctrls) != 0) {
+        ESP_LOGW(ESP_UTILS_LOG_TAG, "Set V4L2_CID_EXPOSURE failed");
     }
 
     struct v4l2_format format = {};
@@ -622,6 +653,58 @@ esp_err_t Camera::captureJpegOnStreamCore(uint8_t **data, size_t *length)
     if (ret == ESP_OK) {
         ESP_LOGI(ESP_UTILS_LOG_TAG, "Capture kept frame after %d warm-up frames", dropped_frames);
     }
+    if (streaming) {
+        ioctl(_video_fd, VIDIOC_STREAMOFF, &type);
+        streaming = false;
+    }
+
+    const uint8_t *jpeg_src = static_cast<const uint8_t *>(_camera_buffers[frame.index]);
+    uint32_t jpeg_w = _camera_width;
+    uint32_t jpeg_h = _camera_height;
+    const uint16_t ui_rotation = board_display_get_rotation();
+    if (ret == ESP_OK && ui_rotation != 0) {
+        ret = ensurePpaClient();
+        if (ret == ESP_OK) {
+            const bool quarter_turn = (ui_rotation == 90) || (ui_rotation == 270);
+            jpeg_w = quarter_turn ? _camera_height : _camera_width;
+            jpeg_h = quarter_turn ? _camera_width : _camera_height;
+            const int rot_index = (frame.index + 1) % CAMERA_BUFFER_COUNT;
+            void *rot_buf = _camera_buffers[rot_index];
+
+            ppa_srm_oper_config_t srm_config = {};
+            srm_config.in.buffer = _camera_buffers[frame.index];
+            srm_config.in.pic_w = _camera_width;
+            srm_config.in.pic_h = _camera_height;
+            srm_config.in.block_w = _camera_width;
+            srm_config.in.block_h = _camera_height;
+            srm_config.in.block_offset_x = 0;
+            srm_config.in.block_offset_y = 0;
+            srm_config.in.srm_cm = _camera_color_mode;
+
+            srm_config.out.buffer = rot_buf;
+            srm_config.out.buffer_size = _camera_buffer_lengths[rot_index];
+            srm_config.out.pic_w = jpeg_w;
+            srm_config.out.pic_h = jpeg_h;
+            srm_config.out.block_offset_x = 0;
+            srm_config.out.block_offset_y = 0;
+            srm_config.out.srm_cm = _camera_color_mode;
+
+            srm_config.rotation_angle = static_cast<ppa_srm_rotation_angle_t>((ui_rotation / 90) % 4);
+            srm_config.scale_x = 1.0f;
+            srm_config.scale_y = 1.0f;
+            srm_config.mirror_x = 0;
+            srm_config.mirror_y = 0;
+            srm_config.rgb_swap = 0;
+            srm_config.byte_swap = 0;
+            srm_config.mode = PPA_TRANS_MODE_BLOCKING;
+
+            ret = ppa_do_scale_rotate_mirror(_ppa_srm_handle, &srm_config);
+            if (ret == ESP_OK) {
+                jpeg_src = static_cast<const uint8_t *>(rot_buf);
+            }
+        }
+    }
+
     jpeg_encode_engine_cfg_t engine_cfg = {};
     engine_cfg.timeout_ms = 1000;
     if (ret == ESP_OK) {
@@ -637,19 +720,16 @@ esp_err_t Camera::captureJpegOnStreamCore(uint8_t **data, size_t *length)
         }
     }
     jpeg_encode_cfg_t config = {};
-    config.width = _camera_width;
-    config.height = _camera_height;
+    config.width = jpeg_w;
+    config.height = jpeg_h;
     config.src_type = _camera_jpeg_format;
     config.sub_sample = JPEG_DOWN_SAMPLING_YUV422;
     config.image_quality = 75;
     if (ret == ESP_OK) {
-        ret = jpeg_encoder_process(encoder, &config, static_cast<const uint8_t *>(_camera_buffers[frame.index]), _camera_buffer_size, output, output_size, &encoded_size);
+        ret = jpeg_encoder_process(encoder, &config, jpeg_src, _camera_buffer_size, output, output_size, &encoded_size);
     }
     if (encoder) {
         jpeg_del_encoder_engine(encoder);
-    }
-    if (streaming) {
-        ioctl(_video_fd, VIDIOC_STREAMOFF, &type);
     }
     releaseCameraBuffers();
     log_dma_heap("after cleanup");
@@ -663,9 +743,35 @@ esp_err_t Camera::captureJpegOnStreamCore(uint8_t **data, size_t *length)
     return ret;
 }
 
+esp_err_t Camera::ensurePpaClient()
+{
+    if (_ppa_srm_handle != nullptr) {
+        return ESP_OK;
+    }
+    ppa_client_config_t ppa_srm_config = {
+        .oper_type = PPA_OPERATION_SRM,
+    };
+    return ppa_register_client(&ppa_srm_config, &_ppa_srm_handle);
+}
+
 esp_err_t Camera::startDummyPreview()
 {
+    if (!board_display_lock(-1)) {
+        ESP_LOGE(ESP_UTILS_LOG_TAG, "Acquire display lock failed");
+        return ESP_ERR_TIMEOUT;
+    }
     _display = lv_display_get_default();
+    // Dummy draw only skips LVGL's flush, so the LVGL task keeps polling the touch input device.
+    // The preview loop reads the swipe from that pointer device instead of the touch driver.
+    _touch_indev = nullptr;
+    for (lv_indev_t *indev = lv_indev_get_next(nullptr); indev != nullptr; indev = lv_indev_get_next(indev)) {
+        if (lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER) {
+            _touch_indev = indev;
+            break;
+        }
+    }
+    board_display_unlock();
+
     ESP_RETURN_ON_FALSE(_display != nullptr, ESP_ERR_INVALID_STATE, ESP_UTILS_LOG_TAG, "LVGL display is not ready");
 
     _display_panel = board_display_get_panel_handle();
@@ -678,32 +784,18 @@ esp_err_t Camera::startDummyPreview()
     ESP_RETURN_ON_ERROR(ret, ESP_UTILS_LOG_TAG, "Get LCD frame buffers failed");
     _current_lcd_buffer_index = 0;
 
-    if (_ppa_srm_handle == nullptr) {
-        ppa_client_config_t ppa_srm_config = {
-            .oper_type = PPA_OPERATION_SRM,
-        };
-        ESP_RETURN_ON_ERROR(
-            ppa_register_client(&ppa_srm_config, &_ppa_srm_handle),
-            ESP_UTILS_LOG_TAG,
-            "Register PPA SRM failed"
-        );
-    }
+    ESP_RETURN_ON_ERROR(ensurePpaClient(), ESP_UTILS_LOG_TAG, "Register PPA SRM failed");
 
     ret = esp_lv_adapter_set_dummy_draw(_display, true);
     if (ret != ESP_OK) {
-        stopDummyPreview();
+        _touch_indev = nullptr;
+        memset(_lcd_buffers, 0, sizeof(_lcd_buffers));
+        _display_panel = nullptr;
+        _display = nullptr;
         return ret;
     }
     _dummy_enabled = true;
 
-    // Dummy draw only skips LVGL's flush, so the LVGL task keeps polling the touch input device.
-    // The preview loop reads the swipe from that pointer device instead of the touch driver.
-    for (lv_indev_t *indev = lv_indev_get_next(nullptr); indev != nullptr; indev = lv_indev_get_next(indev)) {
-        if (lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER) {
-            _touch_indev = indev;
-            break;
-        }
-    }
     if (_touch_indev == nullptr) {
         ESP_LOGW(ESP_UTILS_LOG_TAG, "No LVGL touch input, swipe-to-exit is unavailable");
     }
@@ -721,24 +813,6 @@ esp_err_t Camera::startDummyPreview()
         }
     }
 
-    const CoverCropConfig crop = computePanelCrop(_camera_width, _camera_height, _display_info);
-
-    ESP_LOGI(
-        ESP_UTILS_LOG_TAG,
-        "Camera preview cover-fills %" PRIu32 "x%" PRIu32 " rotated %ddeg: block %" PRIu32 ",%" PRIu32
-        " %" PRIu32 "x%" PRIu32 " scale %.4f on %" PRIu32 "x%" PRIu32 ", %u frame buffers",
-        _camera_width,
-        _camera_height,
-        static_cast<int>(crop.rotation) * 90,
-        crop.crop_x,
-        crop.crop_y,
-        crop.crop_w,
-        crop.crop_h,
-        crop.scale_x,
-        _display_info.width,
-        _display_info.height,
-        _display_info.frame_buffer_num
-    );
     return ESP_OK;
 }
 
@@ -780,14 +854,10 @@ bool Camera::shouldExitBySwipe()
         return false;
     }
 
-    // The LVGL task updates the input device state; a short lock keeps the preview loop moving.
-    if (!board_display_lock(TOUCH_LOCK_TIMEOUT_MS)) {
-        return false;
-    }
+    // Called from the LVGL timer context, which already holds the LVGL lock.
     const bool pressed = lv_indev_get_state(_touch_indev) == LV_INDEV_STATE_PRESSED;
     lv_point_t point = {};
     lv_indev_get_point(_touch_indev, &point);
-    board_display_unlock();
 
     if (!pressed) {
         _touch_active = false;
@@ -895,16 +965,37 @@ esp_err_t Camera::handleFrame()
 
 void Camera::previewTask()
 {
-    bool request_close = false;
     esp_err_t ret = initVideoDriver();
     if (ret == ESP_OK) {
         ret = openVideoDevice();
     }
     if (ret == ESP_OK) {
+        struct timeval timeout = {};
+        timeout.tv_sec = PREVIEW_DQBUF_TIMEOUT_MS / 1000;
+        timeout.tv_usec = (PREVIEW_DQBUF_TIMEOUT_MS % 1000) * 1000;
+        if (ioctl(_video_fd, VIDIOC_S_DQBUF_TIMEOUT, &timeout) != 0) {
+            ESP_LOGW(ESP_UTILS_LOG_TAG, "VIDIOC_S_DQBUF_TIMEOUT failed");
+        }
         ret = setupCameraBuffers();
     }
     if (ret == ESP_OK) {
-        ret = startDummyPreview();
+        const CoverCropConfig crop = computePanelCrop(_camera_width, _camera_height, _display_info);
+        ESP_LOGI(
+            ESP_UTILS_LOG_TAG,
+            "Camera preview cover-fills %" PRIu32 "x%" PRIu32 " rotated %ddeg: block %" PRIu32 ",%" PRIu32
+            " %" PRIu32 "x%" PRIu32 " scale %.4f on %" PRIu32 "x%" PRIu32 ", %u frame buffers",
+            _camera_width,
+            _camera_height,
+            static_cast<int>(crop.rotation) * 90,
+            crop.crop_x,
+            crop.crop_y,
+            crop.crop_w,
+            crop.crop_h,
+            crop.scale_x,
+            _display_info.width,
+            _display_info.height,
+            _display_info.frame_buffer_num
+        );
     }
 
     if (ret == ESP_OK) {
@@ -917,10 +1008,6 @@ void Camera::previewTask()
 
     while (_preview_running && ret == ESP_OK) {
         ret = handleFrame();
-        if (shouldExitBySwipe()) {
-            request_close = true;
-            _preview_running = false;
-        }
     }
 
     if (_video_fd >= 0) {
@@ -928,15 +1015,11 @@ void Camera::previewTask()
         ioctl(_video_fd, VIDIOC_STREAMOFF, &type);
     }
 
-    stopDummyPreview();
+    // Do not call stopDummyPreview() here: esp_lv_adapter_set_dummy_draw() acquires the LVGL
+    // lock, which would deadlock if the GUI task is waiting in requestStopPreview().
+    // Dummy draw is restored either by requestStopPreview() or closeRequestTimerCallback().
     releaseCameraBuffers();
     _camera_busy.store(false);
-
-    if (request_close) {
-        // This worker is pinned to core 0. The GUI-owned timer observes
-        // this request from LVGL's context before it calls notifyCoreClosed().
-        _close_requested.store(true);
-    }
 
     _preview_running = false;
     _preview_exited.store(true);
@@ -964,10 +1047,18 @@ void Camera::closeRequestTimerCallback(lv_timer_t *timer)
         return;
     }
     if (self->_preview_restart_pending && self->_preview_exited.load()) {
+        self->stopDummyPreview();
         if (!self->startPreview()) {
             ESP_LOGE(ESP_UTILS_LOG_TAG, "Restart camera preview failed");
         }
         return;
+    }
+    if (self->_preview_running && self->shouldExitBySwipe()) {
+        self->_close_requested.store(true);
+        self->_preview_running = false;
+    }
+    if (self->_preview_exited.load() && self->_dummy_enabled) {
+        self->stopDummyPreview();
     }
     if (!self->_preview_desired || !self->_preview_exited.load() || !self->_close_requested.load()) {
         return;

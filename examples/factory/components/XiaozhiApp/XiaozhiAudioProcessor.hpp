@@ -24,16 +24,15 @@
 namespace esp_brookesia::apps {
 
 /**
- * Single-microphone WakeNet front end.
+ * Dual-microphone WakeNet front end with AEC.
  *
- * Input is 16 kHz signed 16-bit mono microphone PCM. No playback reference
- * is available, so the AFE does not run AEC or microphone-array processing. The PCM callback
- * receives its single-channel 60 ms output frame.
+ * Input is 16 kHz signed 16-bit PCM with two microphones and a DAC reference
+ * ("MMR"). The PCM callback receives a single-channel 60 ms output frame.
  */
 class XiaozhiAudioProcessor {
 public:
     static constexpr uint32_t SAMPLE_RATE = 16000;
-    static constexpr size_t INPUT_CHANNELS = 1;
+    static constexpr size_t INPUT_CHANNELS = 3;
     static constexpr size_t PCM_FRAME_SAMPLES = 960;
 
     using WakeWordCallback = std::function<void(const std::string &wake_word)>;

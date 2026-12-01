@@ -130,6 +130,34 @@ static lv_obj_t *make_button(
     return button;
 }
 
+// Transparent, non-scrollable flex container sized to its content by default.
+static lv_obj_t *make_box(lv_obj_t *parent, lv_flex_flow_t flow, int gap)
+{
+    lv_obj_t *box = lv_obj_create(parent);
+    lv_obj_set_size(box, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    style_transparent(box);
+    lv_obj_set_style_pad_column(box, gap, 0);
+    lv_obj_set_style_pad_row(box, gap, 0);
+    lv_obj_set_flex_flow(box, flow);
+    lv_obj_set_flex_align(box, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+    return box;
+}
+
+static lv_obj_t *make_dropdown(lv_obj_t *parent, const char *options, int width, int height)
+{
+    lv_obj_t *dropdown = lv_dropdown_create(parent);
+    lv_dropdown_set_options_static(dropdown, options);
+    lv_obj_set_size(dropdown, width, height);
+    lv_obj_set_style_text_font(dropdown, &lv_font_montserrat_22, 0);
+    lv_obj_set_style_text_color(dropdown, lv_color_hex(COLOR_TEXT), 0);
+    lv_obj_set_style_bg_color(dropdown, lv_color_hex(COLOR_TERMINAL), 0);
+    lv_obj_set_style_border_color(dropdown, lv_color_hex(COLOR_BORDER), 0);
+    lv_obj_set_style_border_width(dropdown, 1, 0);
+    lv_obj_set_style_radius(dropdown, 10, 0);
+    return dropdown;
+}
+
 static void set_checked(lv_obj_t *obj, bool checked)
 {
     if (obj == nullptr) {
@@ -173,12 +201,13 @@ bool UartTool::run(void)
     _rx_render_text.clear();
     _rx_render_text.reserve(RX_RAW_MAX * 3);
     _line_ending = 0;
+    _ui_paused = false;
 
     auto visual_area = getVisualArea();
     int w = lv_area_get_width(&visual_area);
     int h = lv_area_get_height(&visual_area);
     if (w == 0 || h == 0) {
-        w = 800;
+        w = 720;
         h = 1280;
     }
 
@@ -199,20 +228,30 @@ bool UartTool::run(void)
 
 void UartTool::createUi(lv_obj_t *screen, int width, int height)
 {
-    const int pad_x = std::max(20, width * 4 / 100);
-    const int pad_y = std::max(18, height * 2 / 100);
+    _landscape = (width > height);
+    const int pad_x = _landscape ? 16 : std::max(20, width * 4 / 100);
+    const int pad_y = _landscape ? 12 : std::max(18, height * 2 / 100);
     _layout_w = width;
     _layout_h = height;
     _content_w = width - 2 * pad_x;
     _row_h = std::max(58, height / 16);
-    _compact_layout = (height < 800);
-    _narrow_layout = (_content_w < 560);
+    // The stacked portrait layout has its own fallbacks for short / narrow
+    // screens; the landscape layout fits without them.
+    _compact_layout = !_landscape && (height < 800);
+    _narrow_layout = !_landscape && (_content_w < 560);
+    _root_pad = pad_y;
+    _keyboard_h = height * 45 / 100;
 
     _root = lv_obj_create(screen);
     lv_obj_set_size(_root, _content_w, height - 2 * pad_y);
-    lv_obj_center(_root);
+    if (_landscape) {
+        // Anchored to the top so it can shrink above the keyboard.
+        lv_obj_align(_root, LV_ALIGN_TOP_MID, 0, pad_y);
+    } else {
+        lv_obj_center(_root);
+    }
     style_transparent(_root);
-    lv_obj_set_style_pad_row(_root, _compact_layout ? 10 : 16, 0);
+    lv_obj_set_style_pad_row(_root, (_landscape || _compact_layout) ? 10 : 16, 0);
     lv_obj_set_flex_flow(_root, LV_FLEX_FLOW_COLUMN);
     if (_compact_layout) {
         lv_obj_set_scroll_dir(_root, LV_DIR_VER);
@@ -222,10 +261,14 @@ void UartTool::createUi(lv_obj_t *screen, int width, int height)
         lv_obj_remove_flag(_root, LV_OBJ_FLAG_SCROLLABLE);
     }
 
-    createHeader(_root);
-    createConnectionCard(_root);
-    createRxSection(_root);
-    createTxSection(_root);
+    if (_landscape) {
+        createLandscapeUi(_root);
+    } else {
+        createHeader(_root);
+        createConnectionCard(_root);
+        createRxSection(_root);
+        createTxSection(_root);
+    }
     createConfigSection(screen);
     createKeyboard();
 
@@ -264,6 +307,7 @@ void UartTool::deleteUiObjects()
 void UartTool::clearUiPointers()
 {
     _root = nullptr;
+    _top_bar = nullptr;
     _status_dot = nullptr;
     _status_label = nullptr;
     for (auto &button : _serial_mode_buttons) {
@@ -352,10 +396,14 @@ void UartTool::createConnectionCard(lv_obj_t *parent)
     lv_obj_set_flex_align(mode_row, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_remove_flag(mode_row, LV_OBJ_FLAG_SCROLLABLE);
 
-    const char *mode_names[] = {"UART", "RS485", "RS232"};
+    // Only modes with pins on this board get a button; the others stay nullptr.
     for (int i = 0; i < 3; i++) {
+        const UartToolMode mode = static_cast<UartToolMode>(i);
+        if (!uart_tool_fixed_pins_ready(mode)) {
+            continue;
+        }
         _serial_mode_buttons[i] = make_button(
-            mode_row, mode_names[i], 0, _compact_layout ? 54 : 62
+            mode_row, uart_tool_mode_name(mode), 0, _compact_layout ? 54 : 62
         );
         lv_obj_set_flex_grow(_serial_mode_buttons[i], 1);
         lv_obj_add_event_cb(
@@ -418,10 +466,15 @@ void UartTool::createConfigSection(lv_obj_t *parent)
     lv_obj_remove_flag(_settings_overlay, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *panel = lv_obj_create(_settings_overlay);
-    const int panel_h = std::min(
-        680, static_cast<int>(lv_display_get_vertical_resolution(nullptr)) - 80
-    );
-    lv_obj_set_size(panel, std::min(_content_w, 640), panel_h);
+    if (_landscape) {
+        lv_obj_set_size(panel, std::min(_content_w, 760), LV_SIZE_CONTENT);
+        lv_obj_set_style_max_height(panel, _layout_h - 2 * _root_pad, 0);
+    } else {
+        const int panel_h = std::min(
+            680, static_cast<int>(lv_display_get_vertical_resolution(nullptr)) - 80
+        );
+        lv_obj_set_size(panel, std::min(_content_w, 640), panel_h);
+    }
     lv_obj_center(panel);
     style_card(panel, 22);
     lv_obj_set_style_pad_all(panel, 24, 0);
@@ -456,19 +509,30 @@ void UartTool::createConfigSection(lv_obj_t *parent)
         return row;
     };
 
+    // Landscape: two dropdowns per line so the panel fits the short screen.
+    lv_obj_t *grid = nullptr;
+    if (_landscape) {
+        grid = make_box(panel, LV_FLEX_FLOW_ROW_WRAP, 12);
+        lv_obj_set_size(grid, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_set_style_pad_column(grid, 0, 0);
+        lv_obj_set_flex_align(
+            grid, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START
+        );
+    }
+
     auto add_dropdown_row = [&](const char *name, const char *options) -> lv_obj_t * {
+        if (_landscape) {
+            lv_obj_t *cell = make_box(grid, LV_FLEX_FLOW_COLUMN, 6);
+            lv_obj_set_size(cell, LV_PCT(48), LV_SIZE_CONTENT);
+            lv_obj_set_flex_align(
+                cell, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START
+            );
+            make_label(cell, name, &lv_font_montserrat_22, COLOR_TEXT_MUTED);
+            return make_dropdown(cell, options, LV_PCT(100), 54);
+        }
         lv_obj_t *row = add_row(name);
-        lv_obj_t *dropdown = lv_dropdown_create(row);
-        lv_dropdown_set_options_static(dropdown, options);
         const int dropdown_w = _narrow_layout ? LV_PCT(100) : std::min(300, std::max(250, _content_w - 160));
-        lv_obj_set_size(dropdown, dropdown_w, 58);
-        lv_obj_set_style_text_font(dropdown, &lv_font_montserrat_22, 0);
-        lv_obj_set_style_text_color(dropdown, lv_color_hex(COLOR_TEXT), 0);
-        lv_obj_set_style_bg_color(dropdown, lv_color_hex(COLOR_TERMINAL), 0);
-        lv_obj_set_style_border_color(dropdown, lv_color_hex(COLOR_BORDER), 0);
-        lv_obj_set_style_border_width(dropdown, 1, 0);
-        lv_obj_set_style_radius(dropdown, 10, 0);
-        return dropdown;
+        return make_dropdown(row, options, dropdown_w, 58);
     };
 
     _baud_dropdown = add_dropdown_row("Baud rate", BAUD_OPTIONS);
@@ -476,7 +540,9 @@ void UartTool::createConfigSection(lv_obj_t *parent)
     _stop_dropdown = add_dropdown_row("Stop bits", STOP_BITS_OPTIONS);
     _parity_dropdown = add_dropdown_row("Parity", PARITY_OPTIONS);
 
-    lv_obj_t *apply_btn = make_button(panel, "Apply settings", LV_PCT(100), 68, true);
+    lv_obj_t *apply_btn = make_button(
+        panel, "Apply settings", LV_PCT(100), _landscape ? 60 : 68, true
+    );
     lv_obj_add_event_cb(apply_btn, apply_btn_event_cb, LV_EVENT_CLICKED, this);
 
     loadConfigToWidgets();
@@ -507,26 +573,7 @@ void UartTool::createRxSection(lv_obj_t *parent)
     make_label(heading, "RECEIVE", &lv_font_montserrat_28, COLOR_PRIMARY);
     _rx_count_label = make_label(heading, "0 B", &lv_font_montserrat_22, COLOR_PRIMARY);
 
-    _rx_scroll = lv_obj_create(card);
-    lv_obj_set_width(_rx_scroll, LV_PCT(100));
-    lv_obj_set_height(_rx_scroll, 0);
-    lv_obj_set_flex_grow(_rx_scroll, 1);
-    lv_obj_set_scroll_dir(_rx_scroll, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(_rx_scroll, LV_SCROLLBAR_MODE_AUTO);
-    lv_obj_set_style_bg_color(_rx_scroll, lv_color_hex(COLOR_TERMINAL), 0);
-    lv_obj_set_style_bg_opa(_rx_scroll, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(_rx_scroll, lv_color_hex(COLOR_BORDER), 0);
-    lv_obj_set_style_border_width(_rx_scroll, 1, 0);
-    lv_obj_set_style_radius(_rx_scroll, 14, 0);
-    lv_obj_set_style_pad_all(_rx_scroll, 16, 0);
-
-    _rx_label = lv_label_create(_rx_scroll);
-    lv_obj_set_width(_rx_label, LV_PCT(100));
-    lv_obj_set_height(_rx_label, LV_SIZE_CONTENT);
-    lv_label_set_long_mode(_rx_label, LV_LABEL_LONG_WRAP);
-    lv_label_set_text(_rx_label, "");
-    lv_obj_set_style_text_color(_rx_label, lv_color_hex(COLOR_RX_TEXT), 0);
-    lv_obj_set_style_text_font(_rx_label, &lv_font_montserrat_22, 0);
+    createRxTerminal(card);
 
     lv_obj_t *toolbar = lv_obj_create(card);
     lv_obj_set_size(toolbar, LV_PCT(100), 62);
@@ -550,7 +597,39 @@ void UartTool::createRxSection(lv_obj_t *parent)
     _rx_hex_switch = make_button(rx_modes, "HEX", _narrow_layout ? 74 : 98, 58);
     lv_obj_add_event_cb(_rx_hex_switch, rx_hex_switch_event_cb, LV_EVENT_CLICKED, this);
 
-    _auto_scroll_checkbox = lv_checkbox_create(toolbar);
+    createAutoScrollCheckbox(toolbar);
+
+    lv_obj_t *clear_btn = make_button(toolbar, "Clear", _narrow_layout ? 100 : 140, 58);
+    lv_obj_add_event_cb(clear_btn, rx_clear_btn_event_cb, LV_EVENT_CLICKED, this);
+}
+
+void UartTool::createRxTerminal(lv_obj_t *parent)
+{
+    _rx_scroll = lv_obj_create(parent);
+    lv_obj_set_width(_rx_scroll, LV_PCT(100));
+    lv_obj_set_height(_rx_scroll, 0);
+    lv_obj_set_flex_grow(_rx_scroll, 1);
+    lv_obj_set_scroll_dir(_rx_scroll, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(_rx_scroll, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_style_bg_color(_rx_scroll, lv_color_hex(COLOR_TERMINAL), 0);
+    lv_obj_set_style_bg_opa(_rx_scroll, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(_rx_scroll, lv_color_hex(COLOR_BORDER), 0);
+    lv_obj_set_style_border_width(_rx_scroll, 1, 0);
+    lv_obj_set_style_radius(_rx_scroll, 14, 0);
+    lv_obj_set_style_pad_all(_rx_scroll, 16, 0);
+
+    _rx_label = lv_label_create(_rx_scroll);
+    lv_obj_set_width(_rx_label, LV_PCT(100));
+    lv_obj_set_height(_rx_label, LV_SIZE_CONTENT);
+    lv_label_set_long_mode(_rx_label, LV_LABEL_LONG_WRAP);
+    lv_label_set_text(_rx_label, "");
+    lv_obj_set_style_text_color(_rx_label, lv_color_hex(COLOR_RX_TEXT), 0);
+    lv_obj_set_style_text_font(_rx_label, &lv_font_montserrat_22, 0);
+}
+
+void UartTool::createAutoScrollCheckbox(lv_obj_t *parent)
+{
+    _auto_scroll_checkbox = lv_checkbox_create(parent);
     lv_checkbox_set_text(_auto_scroll_checkbox, "Auto scroll");
     lv_obj_add_state(_auto_scroll_checkbox, LV_STATE_CHECKED);
     lv_obj_set_style_text_font(_auto_scroll_checkbox, &lv_font_montserrat_22, 0);
@@ -562,9 +641,163 @@ void UartTool::createRxSection(lv_obj_t *parent)
         static_cast<lv_style_selector_t>(LV_PART_INDICATOR) |
         static_cast<lv_style_selector_t>(LV_STATE_CHECKED)
     );
+}
 
-    lv_obj_t *clear_btn = make_button(toolbar, "Clear", _narrow_layout ? 100 : 140, 58);
+void UartTool::createTxTextarea(lv_obj_t *parent, int height)
+{
+    _tx_textarea = lv_textarea_create(parent);
+    lv_obj_set_width(_tx_textarea, 0);
+    lv_obj_set_height(_tx_textarea, height);
+    lv_obj_set_flex_grow(_tx_textarea, 1);
+    lv_textarea_set_one_line(_tx_textarea, true);
+    lv_textarea_set_text(_tx_textarea, "ESP32-P4-WIFI6-DB-Touch-LCD-10.1 by Waveshare");
+    lv_textarea_set_placeholder_text(_tx_textarea, _config.hex_tx ? "AA BB 01" : "Enter text or HEX...");
+    lv_obj_set_style_bg_color(_tx_textarea, lv_color_hex(COLOR_TERMINAL), 0);
+    lv_obj_set_style_border_color(_tx_textarea, lv_color_hex(COLOR_BORDER), 0);
+    lv_obj_set_style_border_width(_tx_textarea, 1, 0);
+    lv_obj_set_style_radius(_tx_textarea, 12, 0);
+    lv_obj_set_style_text_color(_tx_textarea, lv_color_hex(COLOR_TEXT), 0);
+    lv_obj_set_style_text_color(_tx_textarea, lv_color_hex(COLOR_TEXT_MUTED), LV_PART_TEXTAREA_PLACEHOLDER);
+    lv_obj_set_style_text_font(_tx_textarea, &lv_font_montserrat_22, 0);
+    lv_obj_set_style_text_font(_tx_textarea, &lv_font_montserrat_22, LV_PART_TEXTAREA_PLACEHOLDER);
+    // CLICKED re-opens the keyboard on a textarea that is still focused;
+    // CANCEL is the keyboard's own close key.
+    lv_obj_add_event_cb(_tx_textarea, tx_ta_event_cb, LV_EVENT_FOCUSED, this);
+    lv_obj_add_event_cb(_tx_textarea, tx_ta_event_cb, LV_EVENT_CLICKED, this);
+    lv_obj_add_event_cb(_tx_textarea, tx_ta_event_cb, LV_EVENT_DEFOCUSED, this);
+    lv_obj_add_event_cb(_tx_textarea, tx_ta_event_cb, LV_EVENT_READY, this);
+    lv_obj_add_event_cb(_tx_textarea, tx_ta_event_cb, LV_EVENT_CANCEL, this);
+}
+
+void UartTool::createLandscapeUi(lv_obj_t *parent)
+{
+    const int btn_h = 46;
+
+    // ---- Top bar: title + status | serial mode | line summary | settings ----
+    _top_bar = make_box(parent, LV_FLEX_FLOW_ROW, 0);
+    lv_obj_set_size(_top_bar, LV_PCT(100), 60);
+    lv_obj_set_flex_align(
+        _top_bar, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER
+    );
+
+    lv_obj_t *title = make_box(_top_bar, LV_FLEX_FLOW_ROW, 10);
+    make_label(title, "Serial Terminal", &lv_font_montserrat_24, COLOR_TEXT);
+    _status_dot = lv_obj_create(title);
+    lv_obj_set_size(_status_dot, 12, 12);
+    lv_obj_set_style_radius(_status_dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(_status_dot, 0, 0);
+    lv_obj_set_style_bg_color(_status_dot, lv_color_hex(COLOR_SUCCESS), 0);
+    lv_obj_set_style_margin_left(_status_dot, 8, 0);
+    lv_obj_remove_flag(_status_dot, LV_OBJ_FLAG_SCROLLABLE);
+    _status_label = make_label(title, "Ready", &lv_font_montserrat_20, COLOR_SUCCESS);
+
+    lv_obj_t *mode_row = make_box(_top_bar, LV_FLEX_FLOW_ROW, 4);
+    lv_obj_set_size(mode_row, LV_SIZE_CONTENT, btn_h + 10);
+    lv_obj_set_style_bg_color(mode_row, lv_color_hex(COLOR_TERMINAL), 0);
+    lv_obj_set_style_bg_opa(mode_row, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(mode_row, lv_color_hex(COLOR_BORDER), 0);
+    lv_obj_set_style_border_width(mode_row, 1, 0);
+    lv_obj_set_style_radius(mode_row, 14, 0);
+    lv_obj_set_style_pad_all(mode_row, 4, 0);
+    // Only modes with pins on this board get a button; the others stay nullptr.
+    for (int i = 0; i < 3; i++) {
+        const UartToolMode mode = static_cast<UartToolMode>(i);
+        if (!uart_tool_fixed_pins_ready(mode)) {
+            continue;
+        }
+        _serial_mode_buttons[i] = make_button(mode_row, uart_tool_mode_name(mode), 110, btn_h);
+        lv_obj_add_event_cb(
+            _serial_mode_buttons[i], serial_mode_btn_event_cb, LV_EVENT_CLICKED, this
+        );
+    }
+
+    lv_obj_t *summary = make_box(_top_bar, LV_FLEX_FLOW_ROW, 10);
+    _baud_summary_label = make_label(summary, "", &lv_font_montserrat_20, COLOR_TEXT);
+    make_label(summary, "|", &lv_font_montserrat_20, COLOR_BORDER);
+    _format_summary_label = make_label(summary, "", &lv_font_montserrat_20, COLOR_TEXT);
+
+    lv_obj_t *settings_btn = make_button(_top_bar, LV_SYMBOL_SETTINGS, 60, btn_h + 6);
+    lv_obj_add_event_cb(settings_btn, settings_btn_event_cb, LV_EVENT_CLICKED, this);
+
+    // ---- Middle: receive terminal (left) + options (right) ----
+    lv_obj_t *middle = make_box(parent, LV_FLEX_FLOW_ROW, 10);
+    lv_obj_set_size(middle, LV_PCT(100), 0);
+    lv_obj_set_flex_grow(middle, 1);
+
+    lv_obj_t *rx_card = lv_obj_create(middle);
+    lv_obj_set_size(rx_card, 0, LV_PCT(100));
+    lv_obj_set_flex_grow(rx_card, 1);
+    style_card(rx_card, 16);
+    lv_obj_set_style_pad_all(rx_card, 14, 0);
+    lv_obj_set_style_pad_row(rx_card, 8, 0);
+    lv_obj_set_flex_flow(rx_card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_remove_flag(rx_card, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *heading = make_box(rx_card, LV_FLEX_FLOW_ROW, 0);
+    lv_obj_set_size(heading, LV_PCT(100), 30);
+    lv_obj_set_flex_align(
+        heading, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER
+    );
+    make_label(heading, "RECEIVE", &lv_font_montserrat_24, COLOR_PRIMARY);
+    _rx_count_label = make_label(heading, "0 B", &lv_font_montserrat_20, COLOR_PRIMARY);
+
+    createRxTerminal(rx_card);
+
+    // Scrollable as a fallback: the options do not fit while the keyboard is up.
+    lv_obj_t *side = lv_obj_create(middle);
+    lv_obj_set_size(side, 300, LV_PCT(100));
+    style_card(side, 16);
+    lv_obj_set_style_pad_all(side, 14, 0);
+    lv_obj_set_style_pad_row(side, 7, 0);
+    lv_obj_set_flex_flow(side, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_scroll_dir(side, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(side, LV_SCROLLBAR_MODE_AUTO);
+
+    auto add_caption = [&](const char *text) {
+        make_label(side, text, &lv_font_montserrat_20, COLOR_TEXT_MUTED);
+    };
+    auto add_button_row = [&]() -> lv_obj_t * {
+        lv_obj_t *row = make_box(side, LV_FLEX_FLOW_ROW, 8);
+        lv_obj_set_size(row, LV_PCT(100), btn_h);
+        return row;
+    };
+    auto add_cell = [&](lv_obj_t *row, const char *text, lv_event_cb_t cb) -> lv_obj_t * {
+        lv_obj_t *button = make_button(row, text, 0, btn_h);
+        lv_obj_set_flex_grow(button, 1);
+        lv_obj_add_event_cb(button, cb, LV_EVENT_CLICKED, this);
+        return button;
+    };
+
+    add_caption("RX format");
+    lv_obj_t *row = add_button_row();
+    _rx_ascii_mode_btn = add_cell(row, "ASCII", rx_hex_switch_event_cb);
+    _rx_hex_switch = add_cell(row, "HEX", rx_hex_switch_event_cb);
+
+    createAutoScrollCheckbox(side);
+
+    lv_obj_t *clear_btn = make_button(side, "Clear", LV_PCT(100), btn_h);
     lv_obj_add_event_cb(clear_btn, rx_clear_btn_event_cb, LV_EVENT_CLICKED, this);
+
+    add_caption("TX format");
+    row = add_button_row();
+    _tx_text_mode_btn = add_cell(row, "Text", tx_hex_switch_event_cb);
+    _tx_hex_switch = add_cell(row, "HEX", tx_hex_switch_event_cb);
+
+    add_caption("Line ending");
+    const char *ending_names[] = {"None", "CR", "LF", "CRLF"};
+    for (int i = 0; i < 4; i++) {
+        if (i % 2 == 0) {
+            row = add_button_row();
+        }
+        _line_ending_buttons[i] = add_cell(row, ending_names[i], line_ending_btn_event_cb);
+    }
+
+    // ---- Bottom bar: input + send ----
+    lv_obj_t *bottom = make_box(parent, LV_FLEX_FLOW_ROW, 12);
+    lv_obj_set_size(bottom, LV_PCT(100), 64);
+    createTxTextarea(bottom, 64);
+    lv_obj_t *send_btn = make_button(bottom, "Send", 160, 64, true);
+    lv_obj_add_event_cb(send_btn, send_btn_event_cb, LV_EVENT_CLICKED, this);
 }
 
 void UartTool::createTxSection(lv_obj_t *parent)
@@ -587,24 +820,7 @@ void UartTool::createTxSection(lv_obj_t *parent)
     lv_obj_set_flex_align(input_row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_remove_flag(input_row, LV_OBJ_FLAG_SCROLLABLE);
 
-    _tx_textarea = lv_textarea_create(input_row);
-    lv_obj_set_width(_tx_textarea, 0);
-    lv_obj_set_height(_tx_textarea, 72);
-    lv_obj_set_flex_grow(_tx_textarea, 1);
-    lv_textarea_set_one_line(_tx_textarea, true);
-    lv_textarea_set_text(_tx_textarea, "ESP32-P4-WIFI6-DB-TOUCH-LCD-10.1 by Waveshare");
-    lv_textarea_set_placeholder_text(_tx_textarea, _config.hex_tx ? "AA BB 01" : "Enter text or HEX...");
-    lv_obj_set_style_bg_color(_tx_textarea, lv_color_hex(COLOR_TERMINAL), 0);
-    lv_obj_set_style_border_color(_tx_textarea, lv_color_hex(COLOR_BORDER), 0);
-    lv_obj_set_style_border_width(_tx_textarea, 1, 0);
-    lv_obj_set_style_radius(_tx_textarea, 12, 0);
-    lv_obj_set_style_text_color(_tx_textarea, lv_color_hex(COLOR_TEXT), 0);
-    lv_obj_set_style_text_color(_tx_textarea, lv_color_hex(COLOR_TEXT_MUTED), LV_PART_TEXTAREA_PLACEHOLDER);
-    lv_obj_set_style_text_font(_tx_textarea, &lv_font_montserrat_22, 0);
-    lv_obj_set_style_text_font(_tx_textarea, &lv_font_montserrat_22, LV_PART_TEXTAREA_PLACEHOLDER);
-    lv_obj_add_event_cb(_tx_textarea, tx_ta_event_cb, LV_EVENT_FOCUSED, this);
-    lv_obj_add_event_cb(_tx_textarea, tx_ta_event_cb, LV_EVENT_DEFOCUSED, this);
-    lv_obj_add_event_cb(_tx_textarea, tx_ta_event_cb, LV_EVENT_READY, this);
+    createTxTextarea(input_row, 72);
 
     lv_obj_t *send_btn = make_button(input_row, "Send", _narrow_layout ? 112 : 150, 72, true);
     lv_obj_add_event_cb(send_btn, send_btn_event_cb, LV_EVENT_CLICKED, this);
@@ -638,7 +854,11 @@ void UartTool::createKeyboard()
 {
     _keyboard = lv_keyboard_create(_screen);
     lv_keyboard_set_map(_keyboard, LV_KEYBOARD_MODE_USER_1, hex_kb_map, hex_kb_ctrl);
-    lv_obj_set_size(_keyboard, LV_PCT(100), LV_PCT(38));
+    if (_landscape) {
+        lv_obj_set_size(_keyboard, LV_PCT(100), _keyboard_h);
+    } else {
+        lv_obj_set_size(_keyboard, LV_PCT(100), LV_PCT(38));
+    }
     lv_obj_set_style_bg_color(_keyboard, lv_color_hex(COLOR_CARD), 0);
     lv_obj_set_style_border_color(_keyboard, lv_color_hex(COLOR_BORDER), 0);
     lv_obj_set_style_border_width(_keyboard, 1, 0);
@@ -886,6 +1106,9 @@ void UartTool::serial_mode_btn_event_cb(lv_event_t *e)
 void UartTool::rx_timer_cb(lv_timer_t *timer)
 {
     auto *self = static_cast<UartTool *>(lv_timer_get_user_data(timer));
+    if (self == nullptr || self->_ui_paused || self->_screen == nullptr) {
+        return;
+    }
     uint8_t chunk[RX_DRAIN_CHUNK];
     size_t drained = 0;
     while (drained < RX_DRAIN_BUDGET) {
@@ -957,25 +1180,52 @@ void UartTool::tx_ta_event_cb(lv_event_t *e)
     auto *self = static_cast<UartTool *>(lv_event_get_user_data(e));
     const lv_event_code_t code = lv_event_get_code(e);
 
-    if (code == LV_EVENT_FOCUSED) {
-        lv_keyboard_set_textarea(self->_keyboard, self->_tx_textarea);
-        lv_keyboard_set_mode(
-            self->_keyboard,
-            self->_config.hex_tx ? LV_KEYBOARD_MODE_USER_1 : LV_KEYBOARD_MODE_TEXT_LOWER
-        );
-        lv_obj_remove_flag(self->_keyboard, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_move_foreground(self->_keyboard);
-        lv_obj_align(self->_keyboard, LV_ALIGN_BOTTOM_MID, 0, 0);
-    } else {
-        lv_keyboard_set_textarea(self->_keyboard, nullptr);
-        lv_obj_add_flag(self->_keyboard, LV_OBJ_FLAG_HIDDEN);
+    self->setKeyboardVisible(code == LV_EVENT_FOCUSED || code == LV_EVENT_CLICKED);
+}
+
+void UartTool::setKeyboardVisible(bool visible)
+{
+    if (_keyboard == nullptr ||
+        visible == !lv_obj_has_flag(_keyboard, LV_OBJ_FLAG_HIDDEN)) {
+        return;
     }
+
+    if (visible) {
+        lv_keyboard_set_textarea(_keyboard, _tx_textarea);
+        lv_keyboard_set_mode(
+            _keyboard,
+            _config.hex_tx ? LV_KEYBOARD_MODE_USER_1 : LV_KEYBOARD_MODE_TEXT_LOWER
+        );
+        lv_obj_remove_flag(_keyboard, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(_keyboard);
+        lv_obj_align(_keyboard, LV_ALIGN_BOTTOM_MID, 0, 0);
+    } else {
+        lv_keyboard_set_textarea(_keyboard, nullptr);
+        lv_obj_add_flag(_keyboard, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    if (!_landscape || _root == nullptr) {
+        return;
+    }
+    // Shrink the layout above the keyboard so the input line stays visible;
+    // the top bar gives its height to the receive terminal meanwhile.
+    if (_top_bar != nullptr) {
+        if (visible) {
+            lv_obj_add_flag(_top_bar, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_remove_flag(_top_bar, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    const int full_h = _layout_h - 2 * _root_pad;
+    lv_obj_set_height(_root, visible ? (full_h - _keyboard_h + _root_pad - 8) : full_h);
+    renderRxText();
 }
 
 void UartTool::screen_size_changed_event_cb(lv_event_t *e)
 {
     auto *self = static_cast<UartTool *>(lv_event_get_user_data(e));
-    if (self == nullptr || self->_screen == nullptr || self->_layout_update_pending) {
+    if (self == nullptr || self->_screen == nullptr ||
+        self->_ui_paused || self->_layout_update_pending) {
         return;
     }
 
@@ -1004,6 +1254,11 @@ void UartTool::layout_update_async_cb(void *user_data)
 
 bool UartTool::back(void)
 {
+    if (_keyboard != nullptr &&
+        !lv_obj_has_flag(_keyboard, LV_OBJ_FLAG_HIDDEN)) {
+        setKeyboardVisible(false);
+        return true;
+    }
     if (_settings_overlay != nullptr &&
         !lv_obj_has_flag(_settings_overlay, LV_OBJ_FLAG_HIDDEN)) {
         lv_obj_add_flag(_settings_overlay, LV_OBJ_FLAG_HIDDEN);
@@ -1016,12 +1271,23 @@ bool UartTool::back(void)
 bool UartTool::close(void)
 {
     ESP_UTILS_LOGD("Close(@0x%p)", this);
+    _ui_paused = true;
+    lv_async_call_cancel(layout_update_async_cb, this);
+    _layout_update_pending = false;
+    setKeyboardVisible(false);
+    if (_rx_timer != nullptr) {
+        lv_timer_pause(_rx_timer);
+    }
     return true;
 }
 
 bool UartTool::pause(void)
 {
     ESP_UTILS_LOGD("Pause(@0x%p)", this);
+    _ui_paused = true;
+    lv_async_call_cancel(layout_update_async_cb, this);
+    _layout_update_pending = false;
+    setKeyboardVisible(false);
     if (_rx_timer != nullptr) {
         lv_timer_pause(_rx_timer);
     }
@@ -1031,6 +1297,10 @@ bool UartTool::pause(void)
 bool UartTool::resume(void)
 {
     ESP_UTILS_LOGD("Resume(@0x%p)", this);
+    _ui_paused = false;
+    if (_screen != nullptr) {
+        rebuildUi(lv_obj_get_width(_screen), lv_obj_get_height(_screen));
+    }
     if (_rx_timer != nullptr) {
         lv_timer_resume(_rx_timer);
     }
@@ -1040,6 +1310,11 @@ bool UartTool::resume(void)
 bool UartTool::cleanResource(void)
 {
     ESP_UTILS_LOGD("CleanResource(@0x%p)", this);
+    _ui_paused = true;
+    if (_rx_timer != nullptr) {
+        lv_timer_delete(_rx_timer);
+        _rx_timer = nullptr;
+    }
     lv_async_call_cancel(layout_update_async_cb, this);
     _layout_update_pending = false;
     if (_screen != nullptr) {
@@ -1056,8 +1331,13 @@ bool UartTool::cleanResource(void)
     _screen = nullptr;
     _layout_w = 0;
     _layout_h = 0;
-    _rx_timer = nullptr;
     return true;
 }
+
+// The app is a singleton owned by itself; the registry must not delete it.
+ESP_UTILS_REGISTER_PLUGIN_WITH_CONSTRUCTOR(systems::base::App, UartTool, APP_NAME, []()
+{
+    return std::shared_ptr<UartTool>(UartTool::requestInstance(), [](UartTool *) {});
+})
 
 } // namespace esp_brookesia::apps

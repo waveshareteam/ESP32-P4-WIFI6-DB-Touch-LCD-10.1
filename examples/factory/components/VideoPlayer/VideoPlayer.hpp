@@ -39,6 +39,7 @@ namespace esp_brookesia::apps
         static VideoPlayer *_instance;
 
         static constexpr int SWIPE_EXIT_THRESHOLD = 180;
+        static constexpr int SWIPE_EXIT_EDGE_HEIGHT = 60;
 
         lv_display_t *display = nullptr;
         esp_lcd_panel_handle_t display_panel = nullptr;

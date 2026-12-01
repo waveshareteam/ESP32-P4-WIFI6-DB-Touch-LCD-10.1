@@ -51,8 +51,6 @@ public:
     CanToolService &operator=(const CanToolService &) = delete;
 
     esp_err_t start(
-        gpio_num_t tx_gpio,
-        gpio_num_t rx_gpio,
         int bitrate,
         bool listen_only
     );

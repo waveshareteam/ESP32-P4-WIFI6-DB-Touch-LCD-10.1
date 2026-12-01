@@ -14,8 +14,10 @@ namespace esp_brookesia::apps {
 
 static bool is_supported_mode(int32_t mode)
 {
+    // A mode saved by older firmware may have no pins on this board (plain UART).
     return mode >= static_cast<int32_t>(UartToolMode::Uart) &&
-           mode <= static_cast<int32_t>(UartToolMode::Rs232);
+           mode <= static_cast<int32_t>(UartToolMode::Rs232) &&
+           uart_tool_fixed_pins_ready(static_cast<UartToolMode>(mode));
 }
 
 static bool is_supported_baud(int32_t baud)

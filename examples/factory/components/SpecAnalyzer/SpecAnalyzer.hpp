@@ -1,5 +1,8 @@
 #pragma once
 
+#include <atomic>
+#include <cstdint>
+
 #include "systems/phone/esp_brookesia_phone_app.hpp"
 #include "esp_dsp.h"
 #include "board.h"
@@ -35,7 +38,7 @@ namespace esp_brookesia::apps
         // The spectrum view has room for two channels; extra board microphones are not shown.
         static constexpr uint16_t MAX_MIC_COUNT = 2;
         static constexpr uint16_t STRIPE_COUNT = 48;
-        // The round panel clips the canvas corners; keep bars and labels inside the visible circle.
+        // Keep bars and labels inset from the canvas edges.
         static constexpr int SIDE_MARGIN = 60;
         static constexpr int CHANNEL_GAP = 24;
 
@@ -51,7 +54,9 @@ namespace esp_brookesia::apps
         lv_obj_t *_mic_labels[MAX_MIC_COUNT];
         lv_timer_t *_timer;
         TaskHandle_t _audio_task_handle;
-        bool _audio_task_running;
+        std::atomic<bool> _audio_task_running{false};
+        std::atomic<bool> _audio_task_exited{true};
+        std::atomic<uint32_t> _session_id{0};
 
         // Microphone visualization buffers.
         __attribute__((aligned(16))) int16_t _raw_data[N_SAMPLES * CAPTURE_CHANNELS]; // Packed microphone samples
