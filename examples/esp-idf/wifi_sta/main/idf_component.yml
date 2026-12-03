@@ -20,5 +20,5 @@ dependencies:
   espressif/esp_hosted: ^3.1.0
   espressif/esp_wifi_remote: ^1.6.5
   waveshare/waveshare_boards: 
-    version: '>=0.3.3,<1'
+    version: '>=0.3.8'
     public: true

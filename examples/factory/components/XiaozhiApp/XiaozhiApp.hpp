@@ -213,6 +213,8 @@ private:
     std::atomic<TickType_t> _last_audio_write_tick{0};
     std::atomic<TickType_t> _tts_stop_tick{0};
     bool _transport_connected = false;
+    bool _active_transport_mqtt = false;
+    bool _prefer_websocket = false;
     std::atomic<uint32_t> _server_goodbye_generation{0};
     std::atomic<bool> _restart_transport_after_playback{false};
     bool _awaiting_response = false;

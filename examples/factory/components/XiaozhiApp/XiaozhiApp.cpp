@@ -1052,6 +1052,7 @@ void XiaozhiApp::handleControlEvent(const ControlEvent &event)
     case ControlEventType::NetworkChanged: {
         const bool was_ready = _network_ready.exchange(event.flag);
         if (!event.flag) {
+            _prefer_websocket = false;
             stopActivationPrompt();
             setState(State::NetworkRequired);
             setAudioModes(false, false);
@@ -1326,6 +1327,11 @@ void XiaozhiApp::handleControlEvent(const ControlEvent &event)
         handlePlaybackDrained();
         break;
     case ControlEventType::ChatError:
+#if CONFIG_XIAOZHI_APP_TRANSPORT_AUTO
+        if (_chat_started.load() && !_transport_connected && _state.load() == State::Connecting) {
+            _prefer_websocket = _active_transport_mqtt;
+        }
+#endif
         closeChannel(true);
         destroyChat();
         if (_network_ready.load()) {
@@ -1412,6 +1418,9 @@ void XiaozhiApp::prepareIfDue()
 
     if (_chat_started.load()) {
         if (!_transport_connected && _state.load() == State::Connecting) {
+#if CONFIG_XIAOZHI_APP_TRANSPORT_AUTO
+            _prefer_websocket = _active_transport_mqtt;
+#endif
             ESP_UTILS_LOGW(
                 "Xiaozhi auto reconnect timed out; restarting transport"
             );
@@ -1534,6 +1543,12 @@ bool XiaozhiApp::prepareChat()
 #elif CONFIG_XIAOZHI_APP_TRANSPORT_AUTO
     use_mqtt = service.value.has_mqtt_config;
     use_websocket = service.value.has_websocket_config;
+    if (_prefer_websocket && use_websocket) {
+        use_mqtt = false;
+    }
+    if (use_mqtt) {
+        use_websocket = false;
+    }
 #else
     use_websocket = service.value.has_websocket_config;
 #endif
@@ -1722,10 +1737,16 @@ bool XiaozhiApp::prepareChat()
     _chat_initialized.store(true);
     _chat_started.store(true);
     _transport_connected = false;
+    _active_transport_mqtt = use_mqtt;
     setState(State::Connecting);
 
     ret = protocol->start();
     if (ret != ESP_OK || !canPrepare()) {
+#if CONFIG_XIAOZHI_APP_TRANSPORT_AUTO
+        if (ret != ESP_OK && canPrepare()) {
+            _prefer_websocket = _active_transport_mqtt;
+        }
+#endif
         destroyChat();
         if (ret != ESP_OK) {
             setError(ret, "Start Xiaozhi protocol");

@@ -19,7 +19,7 @@
 
 ## ✨ 概述
 
-ESP32-P4-WIFI6-DB-Touch-LCD-10.1 以 ESP32-P4NRW32X 为主控，通过 SDIO 连接 ESP32-C5-MINI-1 Wi-Fi 6 和低功耗蓝牙协处理器，并配备 10.1 英寸 MIPI-DSI 触摸屏。本仓库提供 ESP-IDF 和 Arduino 示例、ESP-Brookesia 出厂固件源码以及开发板的 Board Manager 板卡定义。
+ESP32-P4-WIFI6-DB-Touch-LCD-10.1 以 ESP32-P4NRW32X 为主控，通过 SDIO 连接 ESP32-C5-MINI-1 Wi-Fi 6 和低功耗蓝牙协处理器，并配备 10.1 英寸 MIPI-DSI 触摸屏。本仓库提供 ESP-IDF 和 Arduino 示例以及 ESP-Brookesia 出厂固件源码。
 
 | 功能 | 器件或接口 |
 | --- | --- |
@@ -32,7 +32,7 @@ ESP32-P4-WIFI6-DB-Touch-LCD-10.1 以 ESP32-P4NRW32X 为主控，通过 SDIO 连�
 | 音频 | ES8389 编解码器、双麦克风、双路扬声器功放、耳机接口 |
 | 实时时钟 | PCF85063A，I2C |
 | 接口 | microSD（SDMMC）、USB Host、TWAI/CAN、RS232、RS485、GPIO 排针 |
-| 板级支持 | Board Manager 板卡 `esp32_p4_wifi6_db_touch_lcd_10_1`（`waveshare/waveshare_boards`） |
+| 板级支持 | Board Manager 板卡 `esp32_p4_wifi6_db_touch_lcd_10_1`（ESP 组件库托管组件 `waveshare/waveshare_boards`） |
 
 ## 📦 快速开始
 

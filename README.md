@@ -19,7 +19,7 @@
 
 ## ✨ Overview
 
-ESP32-P4-WIFI6-DB-Touch-LCD-10.1 combines an ESP32-P4NRW32X with an ESP32-C5-MINI-1 Wi-Fi 6 and Bluetooth LE coprocessor over SDIO, and a 10.1-inch MIPI-DSI touch display. This repository provides ESP-IDF and Arduino examples, the ESP-Brookesia factory firmware source and the board's Board Manager definition.
+ESP32-P4-WIFI6-DB-Touch-LCD-10.1 combines an ESP32-P4NRW32X with an ESP32-C5-MINI-1 Wi-Fi 6 and Bluetooth LE coprocessor over SDIO, and a 10.1-inch MIPI-DSI touch display. This repository provides ESP-IDF and Arduino examples and the ESP-Brookesia factory firmware source.
 
 | Feature | Device / interface |
 | --- | --- |
@@ -32,7 +32,7 @@ ESP32-P4-WIFI6-DB-Touch-LCD-10.1 combines an ESP32-P4NRW32X with an ESP32-C5-MIN
 | Audio | ES8389 codec, two microphones, dual speaker amplifiers, headset jack |
 | Real-time clock | PCF85063A, I2C |
 | Interfaces | microSD (SDMMC), USB Host, TWAI/CAN, RS232, RS485, GPIO headers |
-| Board support | Board Manager board `esp32_p4_wifi6_db_touch_lcd_10_1` (`waveshare/waveshare_boards`) |
+| Board support | Board Manager board `esp32_p4_wifi6_db_touch_lcd_10_1` (ESP Component Registry: `waveshare/waveshare_boards`) |
 
 ## 📦 Quick Start
 
